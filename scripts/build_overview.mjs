@@ -9,7 +9,8 @@
  * 用法：node scripts/build_overview.mjs _site/data
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { summarize, marketRow, overviewRow, usMarketRow, insiderStats } from '../assets/js/analytics.js';
 import { checkStock, countChecks, screenIndex } from '../assets/js/checks.js';
 import { buildPanel, runBacktest } from '../assets/js/backtest.js';
@@ -33,6 +34,9 @@ const byCode = new Map((read('stocks.json')?.rows ?? []).map((r) => [r[0], r]));
 const screen = screenIndex(read('screen.json'));     // 交叉比對：官方月營收 / EPS 彙總表
 const actions = read('actions.json')?.rows ?? {};   // 減資 / 變更面額 / 分割（還原股價、異常值排除）
 const holders = read('holders.json');                 // 集保千張大戶（每週累積）
+// 已人工確認的資料驗證項目（config/known_checks.json）：警告改為提示，並放進 meta 給網頁個股頁用
+const knownFile = resolve(dirname(fileURLToPath(import.meta.url)), '../config/known_checks.json');
+const knownChecks = existsSync(knownFile) ? (JSON.parse(readFileSync(knownFile, 'utf8')).items ?? {}) : {};
 const sbl = read('sbl.json');                         // 借券賣出餘額（每日累積）
 const alerts = read('alerts.json');                   // 注意 / 處置股
 const btStocks = [];                                  // 回測用：追蹤清單個股的歷史資料
@@ -57,7 +61,7 @@ for (const code of meta.watchlist ?? []) {
     if (s.adjusted?.available) adjCount.tw++;
     checks.push({ code, name: info.name, market: 'tw', items: checkStock({
       info, mkt: marketRow(market, code), asOf: market?.asOf ?? {}, quote: quotes[code] ?? null, tables: detail?.tables ?? {}, screen: screen.get(code) ?? null,
-      actions: actions[code] ?? null,
+      actions: actions[code] ?? null, known: knownChecks[code] ?? null,
     }) });
     if (detail?.tables?.cashflow?.rows?.length) cover.cfRaw++;
     if (detail?.tables?.dividend?.rows?.length) cover.divRaw++;
@@ -138,6 +142,7 @@ const checksBody = JSON.stringify({ generatedAt: meta.generatedAt, stocks: Objec
 writeFileSync(resolve(dir, 'checks.json'), checksBody);
 meta.bytes['checks.json'] = Buffer.byteLength(checksBody);
 meta.checks = { stocks: checks.length, ...total, warnStocks: new Set(warnList.map((w) => w.code)).size, warns: warnList.slice(0, 30) };
+meta.knownChecks = knownChecks;
 writeFileSync(resolve(dir, 'meta.json'), JSON.stringify(meta));
 console.log(`overview.json: ${rows.length} 檔，${(Buffer.byteLength(body) / 1024).toFixed(0)} KB`
   + (missing.length ? `；缺個股資料：${missing.join(', ')}` : ''));

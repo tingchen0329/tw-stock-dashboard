@@ -141,3 +141,34 @@ test('同一事件同時列在「變更面額」與「分割」（或除權息�
   const adj = adjustedSeries(ps, ev);
   assert.ok(Math.abs(adj.close[2] / adj.close[1] - 143 / 136.5) < 1e-9);   // 還原後只剩真實漲跌（+4.8%）
 });
+
+test('資料驗證 v7.4：EPS 小差異只提示、上市前與上市前 5 日不算異常、已確認項目改提示', () => {
+  const dates = Array.from({ length: 40 }, (_, i) => day(i));
+  const close = dates.map((_, i) => (i < 3 ? 100 : i < 30 ? 150 : 225));   // 第 3、30 天都 +50%
+  const price = { cols: ['date', 'open', 'max', 'min', 'close', 'Trading_Volume'],
+    rows: dates.map((d, i) => [d, close[i], i === 2 ? 1 : close[i], close[i], close[i], 1000]) };      // 第 2 天最高 < 收盤
+  const income = { cols: ['date', 'type', 'value'], rows: [['2026-03-31', 'EPS', 1.5], ['2026-06-30', 'EPS', 2]] };
+  const base = { info: { code: '7610', market: 'twse' }, tables: { price, income, divResult: { cols: [], rows: [] } } };
+  const mk = (eps, listed) => checkStock({ ...base, screen: { code: '7610', epsPeriod: '2026Q2', eps, listed } });
+  const by = (r) => Object.fromEntries(r.map((x) => [x.key, x]));
+  // EPS：官方 3.6 vs 加總 3.5（差 2.8%）→ 提示；官方 7 vs 3.5 → 警告
+  assert.equal(by(mk(3.6)).eps.level, 'info');
+  assert.match(by(mk(3.6)).eps.msg, /股數變動/);
+  assert.equal(by(mk(7)).eps.level, 'warn');
+  // 上市日期 = 第 1 天：第 3 天的跳動在上市後前 5 日 → 提示；第 30 天的仍警告；上市前的開高低收矛盾 → 提示
+  const r = by(mk(3.5, dates[1]));
+  assert.equal(r.jumpListing.level, 'info');
+  assert.match(r.jump.msg, /1 天/);
+  assert.equal(r.jump.level, 'warn');
+  const r2 = by(mk(3.5, dates[5]));
+  assert.equal(r2.ohlcListing.level, 'info');
+  assert.equal(r2.ohlc.level, 'ok');
+  // 沒有上市日期：照舊
+  assert.equal(by(mk(3.5)).jump.level, 'warn');
+  assert.equal(by(mk(3.5)).jumpListing, undefined);
+  // 已確認（config/known_checks.json）：警告改提示並附說明
+  const k = by(checkStock({ ...base, screen: { code: '7610', epsPeriod: '2026Q2', eps: 7 }, known: { eps: '已核對公開資訊觀測站' } }));
+  assert.equal(k.eps.level, 'info');
+  assert.match(k.eps.msg, /已確認：已核對公開資訊觀測站/);
+  assert.equal(k.eps.known, true);
+});

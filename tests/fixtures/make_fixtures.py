@@ -375,6 +375,30 @@ def make(out: Path, today: dt.date, xss: bool) -> None:
     fm("finmind_TaiwanStockParValueChange.json", [
         {"date": str(days[-150]), "stock_id": "1102", "stock_name": "示範", "before_close": 400.0, "after_ref_close": 100.0}])
     fm("finmind_TaiwanStockSplitPrice.json", [])
+    # 減資改成只查日線有異常跳動的個股（全市場查詢會被拒）→ 逐檔 fixture
+    fm("finmind_TaiwanStockCapitalReductionReferencePrice_1101.json", [
+        {"date": str(days[-200]), "stock_id": "1101", "ClosingPriceonLastTradingDay": 30.0, "PostReductionReferencePrice": 50.0,
+         "ReasonforCapitalReduction": "彌補虧損"}])
+    # 期交所 OpenAPI 在 GitHub 機房被擋時的備援：FinMind 期貨三大法人（TX）、臺指選擇權日成交（TXO）
+    r_oi = random.Random("FUTOI")
+    fut_rows = []
+    net = -60000
+    for d in days[-250:]:
+        net += r_oi.randint(-4000, 4000)
+        for who, lo, sh in (("外資", 20000, 20000 - net), ("投信", 90000, 4000), ("自營商", 4000, 3800)):
+            fut_rows.append({"futures_id": "TX", "date": str(d), "institutional_investors": who,
+                             "long_open_interest_balance_volume": lo, "short_open_interest_balance_volume": sh})
+    fm("finmind_TaiwanFuturesInstitutionalInvestors_TX.json", fut_rows)
+    exp_today = f"{last_day:%Y%m}"                                     # 月選（不一定今天到期）
+    fm("finmind_TaiwanOptionDaily_TXO.json", [
+        {"date": str(last_day), "option_id": "TXO", "contract_date": cd, "strike_price": k, "call_put": cp,
+         "volume": v, "open_interest": oi, "trading_session": ses}
+        for cd, k, cp, v, oi, ses in [(exp_today, 27000, "call", 1000, 800, "position"), (exp_today, 27000, "put", 900, 600, "position"),
+                                      (exp_today, 27000, "call", 100, 0, "after_market"), (exp_today, 27000, "put", 50, 0, "after_market")]])
+    # 公司基本資料：上市 / 上櫃日期（資料驗證判斷「上市前興櫃期間」用）
+    w("v1_opendata_t187ap03_L.json", [{"公司代號": c, "公司簡稱": n, "上市日期": "20000101"} for c, (n, m, *_rest) in WATCH.items() if m == "twse"])
+    w("openapi_v1_mopsfin_t187ap03_O.json", [{"SecuritiesCompanyCode": c, "CompanyAbbreviation": n, "DateOfListing": "20050101"}
+                                             for c, (n, m, *_rest) in WATCH.items() if m == "tpex"])
     # 加權報酬指數（FinMind TaiwanStockTotalReturnIndex，欄位 price）
     tr = walk(random.Random("TAIEXTR"), 60000, 520, 0.0004, 0.01)
     fm("finmind_TaiwanStockTotalReturnIndex_TAIEX.json",

@@ -23,6 +23,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import fetch_data as fd  # noqa: E402
+
+fd.RESTORE_WAITS = (0, 0)          # 測試不等退避（正式 0, 3, 10, 30 秒）
 import us_data  # noqa: E402
 
 WATCH = str(ROOT / "tests/fixtures/watchlist.json")
@@ -442,7 +444,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(row[0], "2026-10-16")
         self.assertTrue(0 < row[1] <= row[2] <= 100)                 # 千張以上 ≤ 400 張以上
         sc = json.loads((self.out / "screen.json").read_text())
-        self.assertEqual(sc["cols"][-6:], ["big1000", "big1000Chg", "holdersChgPct", "retail10Chg", "sbl", "sblChg"])
+        self.assertEqual(sc["cols"][-7:], ["big1000", "big1000Chg", "holdersChgPct", "retail10Chg", "sbl", "sblChg", "listed"])
         x = dict(zip(sc["cols"], next(r for r in sc["rows"] if r[0] == "2330")))
         self.assertEqual(x["big1000"], row[1])
         self.assertIsNone(x["big1000Chg"])                            # 第一週沒有變化
@@ -460,7 +462,9 @@ class EndToEnd(unittest.TestCase):
 
     def test_corporate_actions_whole_market(self):
         act = json.loads((self.out / "actions.json").read_text())
-        self.assertEqual(act["rows"]["1101"][0][1:], [50.0, 30.0, "減資"])
+        # 減資只查日線有異常跳動的追蹤清單個股（全市場查詢會被拒）；1101 不在測試清單 → 不查、也不算失敗
+        self.assertNotIn("1101", act["rows"])
+        self.assertTrue(json.loads((self.out / "meta.json").read_text())["sources"]["finmind_減資"]["ok"])
         self.assertEqual(act["rows"]["1102"][0][1:], [100.0, 400.0, "變更面額"])
         meta = json.loads((self.out / "meta.json").read_text())
         self.assertTrue(meta["sources"]["finmind_分割"]["ok"])            # 期間內沒有分割不算失敗
@@ -712,15 +716,59 @@ class MacroOnly(unittest.TestCase):
             self.assertTrue(wl["ok"])
             self.assertEqual(wl["note"], "補抓 1 檔")
 
-    def test_falls_back_to_full_run_when_site_unreachable(self):
-        with tempfile.TemporaryDirectory() as d:
+    def test_site_unreachable_skips_instead_of_fresh_full(self):
+        """網站暫時取不到、也沒有快取 → 不從頭抓（會清掉累積的歷史）、這次不部署；手動 --allow-fresh 才從頭抓"""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fd, "RESTORE_WAITS", (0, 0)):
             out = Path(d) / "data"
-            self.assertEqual(self.run_macro("http://127.0.0.1:9/", out), 0)
+            gho = Path(d) / "gh_out"
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(gho)}):
+                self.assertEqual(self.run_macro("http://127.0.0.1:9/", out), 0)
+            self.assertFalse((out / "meta.json").exists())
+            self.assertIn("skip=true", gho.read_text())
+            out2 = Path(d) / "data2"
+            self.assertEqual(fd.main(["--watchlist", WATCH, "--us-watchlist", US_WATCH, "--fixtures", str(self.fx), "--out", str(out2),
+                                      "--today", "2026-10-19", "--macro-only", "--base-url", "http://127.0.0.1:9/", "--allow-fresh"]), 0)
+            self.assertEqual(json.loads((out2 / "meta.json").read_text())["mode"], "full")
+
+    def test_site_unreachable_uses_actions_cache(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fd, "RESTORE_WAITS", (0,)):
+            out = Path(d) / "data"
+            fd.main(["--watchlist", WATCH, "--us-watchlist", US_WATCH, "--fixtures", str(self.fx), "--out", str(out),
+                     "--today", "2026-10-19", "--macro-only", "--base-url", "http://127.0.0.1:9/", "--fallback-dir", str(self.site / "data")])
             meta = json.loads((out / "meta.json").read_text())
-            self.assertEqual(meta["mode"], "full")
+            self.assertEqual(meta["mode"], "macro")                              # 快取有上一份 → 照常只更新總經
             self.assertTrue((out / "stock" / "2330.json").exists())
 
-    def test_falls_back_when_a_file_is_missing(self):
+    def test_retries_transient_503(self):
+        """GitHub Pages 偶爾 503：同一個檔案重試後成功，就不算失敗"""
+        hits = {"n": 0}
+        site = self.site
+
+        class Flaky(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *a, **k):
+                super().__init__(*a, directory=str(site), **k)
+
+            def do_GET(self):  # noqa: N802
+                if "stock/2330.json" in self.path and hits["n"] < 2:
+                    hits["n"] += 1
+                    self.send_error(503)
+                    return
+                super().do_GET()
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Flaky)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(fd, "RESTORE_WAITS", (0, 0, 0)):
+                meta, src = fd.restore_previous(f"http://127.0.0.1:{srv.server_address[1]}/", Path(d))
+                self.assertEqual(src, "web")
+                self.assertEqual(hits["n"], 2)
+                self.assertTrue((Path(d) / "stock" / "2330.json").exists())
+        finally:
+            srv.shutdown()
+
+    def test_missing_listed_file_is_skipped_not_fatal(self):
         with tempfile.TemporaryDirectory() as d:
             broken = Path(d) / "site"
             shutil.copytree(self.site, broken)
@@ -732,7 +780,7 @@ class MacroOnly(unittest.TestCase):
             finally:
                 stop(srv)
             meta = json.loads((out / "meta.json").read_text())
-            self.assertEqual(meta["mode"], "full")                                # 完整模式重抓
+            self.assertEqual(meta["mode"], "macro")                               # 其他照常，只補抓缺的個股
             self.assertTrue((out / "stock" / "2330.json").exists())
 
 
@@ -1144,8 +1192,14 @@ class AlertsDerivsSbl(unittest.TestCase):
             self.assertIn(("TWT93U", "20261119"), tx.calls)
             self.assertIn(("sbl", "2026/11/19"), tx.calls)
             s = json.loads((out / "sbl.json").read_text())
-            self.assertEqual([r[0] for r in s["rows"]["2330"]], ["2026-11-19", "2026-11-20"])   # 11/18 沒資料
-            self.assertEqual(s["rows"]["5289"][-1][1:3], [5430, 5541])
+            self.assertEqual(s["format"], 2)
+            self.assertEqual(s["dates"], ["2026-11-18", "2026-11-19", "2026-11-20"])        # 共用日期（櫃買有 11/18）
+            self.assertEqual(s["bal"]["2330"], [None, 24120, 24156])                        # 證交所 11/18 沒資料
+            self.assertEqual(s["last"]["5289"][1:3], [5430, 5541])
+            # 舊格式（v7.3 逐列）讀得回來，新格式來回一致
+            old = {"rows": {"2330": [["2026-11-19", 1, 2, 3, 4, 5]]}}
+            self.assertEqual(fd.sbl_rows_of(old), {"2330": {"2026-11-19": ["2026-11-19", 1, 2, 3, 4, 5]}})
+            self.assertEqual(fd.sbl_rows_of(s)["2330"]["2026-11-20"][:3], ["2026-11-20", 24156, 24000])
             # 第二次執行：查過的日子不再補
             tx2 = Tx()
             fd.update_sbl(tx2, fd.SourceReport(), out, dt.date(2026, 11, 22), ["2330", "5289"])
@@ -1153,6 +1207,161 @@ class AlertsDerivsSbl(unittest.TestCase):
             sc = fd.add_sbl_cols(fd.add_sbl_cols({"cols": ["code"], "rows": [["2330"], ["9999"]]}, out), out)
             self.assertEqual(sc["cols"], ["code", "sbl", "sblChg"])
             self.assertEqual(sc["rows"], [["2330", 24156, 156], ["9999", None, None]])
+
+
+class RunHealth(unittest.TestCase):
+    """v7.4：重複 / 週末排程略過、期交所被擋改用 FinMind、Yahoo 限流、減資逐檔、上市日期"""
+
+    def test_plan_skips_duplicates_and_idle_weekends(self):
+        T = lambda s: dt.datetime.fromisoformat(s).replace(tzinfo=fd.TPE)  # noqa: E731
+        meta = {"fullAt": "2026-12-18T19:36:00+08:00", "generatedAt": "2026-12-18T19:36:00+08:00", "macroAt": "2026-12-19T05:46:00+08:00",
+                "market": {"holidays": []}}
+        self.assertEqual(fd.plan_mode("auto", T("2026-12-19T23:00"), meta)[0], "auto")              # 手動 / push 照做
+        self.assertEqual(fd.plan_mode("smart", T("2026-12-19T05:50"), meta)[0], "skip")             # 4 分鐘前剛跑過
+        self.assertEqual(fd.plan_mode("smart", T("2026-12-19T06:00"), meta)[0], "macro")
+        # 週六 06:30 後第一次照跑（抓美股週五收盤），之後到週一 08:00 都略過
+        self.assertNotEqual(fd.plan_mode("smart", T("2026-12-19T08:36"), meta)[0], "skip")
+        after = {**meta, "macroAt": "2026-12-19T08:40:00+08:00"}
+        for t in ("2026-12-19T23:00", "2026-12-20T12:00", "2026-12-21T07:59"):
+            self.assertEqual(fd.plan_mode("smart", T(t), after)[0], "skip", t)
+        self.assertEqual(fd.plan_mode("smart", T("2026-12-21T09:30"), after)[0], "auto")
+        self.assertEqual(fd.plan_mode("smart", T("2026-12-19T08:36"), None)[0], "smart")            # 取不到 meta：交給抓取步驟
+        # 交易日收盤後該做完整更新時，即使剛跑過也照跑
+        busy = {**meta, "fullAt": "2026-12-21T19:40:00+08:00", "generatedAt": "2026-12-22T16:20:00+08:00"}
+        self.assertEqual(fd.plan_mode("smart", T("2026-12-22T16:25"), busy)[0], "full")
+
+    def test_plan_cli_writes_github_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            gho = Path(d) / "o"
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(gho)}):
+                self.assertEqual(fd.main(["--plan", "--mode", "auto", "--out", str(Path(d) / "x")]), 0)
+            self.assertIn("mode=auto", gho.read_text())
+            self.assertFalse((Path(d) / "x").exists())                              # 只決定，不輸出資料
+
+    def test_option_expiry_codes(self):
+        self.assertEqual(fd._opt_expiry("202612F3"), dt.date(2026, 12, 18))         # 第 3 個週五
+        self.assertEqual(fd._opt_expiry("202612W4"), dt.date(2026, 12, 23))         # 第 4 個週三
+        self.assertEqual(fd._opt_expiry("202701"), dt.date(2027, 1, 20))            # 月選：第 3 個週三
+        self.assertIsNone(fd._opt_expiry("202612W6"))
+        self.assertIsNone(fd._opt_expiry("202611/202612"))
+
+    def test_pcr_from_finmind_matches_taifex_method(self):
+        rows = [
+            # 12/18 到期的週五週選：計入成交量、不計未平倉（期交所公布的是結算後的未平倉）
+            {"date": "2026-12-18", "contract_date": "202612F3", "call_put": "call", "volume": 266766, "open_interest": 108556, "trading_session": "position"},
+            {"date": "2026-12-18", "contract_date": "202612F3", "call_put": "put", "volume": 249529, "open_interest": 75521, "trading_session": "position"},
+            {"date": "2026-12-18", "contract_date": "202701", "call_put": "call", "volume": 50295, "open_interest": 80626, "trading_session": "position"},
+            {"date": "2026-12-18", "contract_date": "202701", "call_put": "put", "volume": 25017, "open_interest": 30645, "trading_session": "position"},
+            {"date": "2026-12-18", "contract_date": "202701", "call_put": "call", "volume": 139095, "open_interest": 0, "trading_session": "after_market"},
+            {"date": "2026-12-18", "contract_date": "202701", "call_put": "put", "volume": 132196, "open_interest": 0, "trading_session": "after_market"},
+        ]
+
+        class Tx:
+            finmind_requests = 0
+
+            def get_json(self, url, params=None, kind="public"):
+                return {"status": 200, "data": rows}
+        self.assertEqual(fd.pcr_from_finmind(Tx(), "2026-12-18"), (38.01, 89.17))
+
+    def test_derivs_fall_back_to_finmind_when_taifex_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "market.json").write_text(json.dumps({"asOf": {"twse": "2026-12-18"}}))
+            calls = []
+
+            class Tx:
+                finmind_requests = 0
+
+                def get_json(self, url, params=None, kind="public"):
+                    calls.append((params or {}).get("dataset") or url.rsplit("/", 1)[-1])
+                    if "taifex" in url:
+                        raise RuntimeError("回應不是 JSON（/v1/PutCallRatio，0 字元，開頭：''）")
+                    if params["dataset"] == "TaiwanFuturesInstitutionalInvestors":
+                        return {"status": 200, "data": [
+                            {"date": dd, "institutional_investors": who, "long_open_interest_balance_volume": lo,
+                             "short_open_interest_balance_volume": sh}
+                            for dd in ("2026-12-17", "2026-12-18")
+                            for who, lo, sh in (("外資", 3820, 108451 if dd == "2026-12-18" else 100000), ("投信", 103940, 3391), ("自營商", 1688, 3859))]}
+                    return {"status": 200, "data": [
+                        {"date": "2026-12-18", "contract_date": "202701", "call_put": cp, "volume": v, "open_interest": oi, "trading_session": "position"}
+                        for cp, v, oi in (("call", 100, 200), ("put", 50, 100))]}
+            r = fd.SourceReport()
+            items = {i["key"]: i for i in fd.fetch_derivs(Tx(), r, out)}
+            self.assertEqual(items["fut_oi"]["value"], 3820 - 108451)
+            self.assertEqual(items["fut_oi"]["change"], -8451)
+            self.assertEqual(items["fut_oi"]["trust"], 103940 - 3391)
+            self.assertEqual(items["fut_oi"]["source"], "FinMind（期交所）")
+            self.assertEqual((items["pcr"]["value"], items["pcr"]["vol"]), (50.0, 50.0))
+            self.assertTrue(r.items["taifex_fut_inst"]["ok"] and r.items["taifex_pcr"]["ok"])
+            self.assertIn("改用 FinMind", r.items["taifex_pcr"]["note"])
+            # 同一天已經算過 P/C：不再抓 1.4 MB 的選擇權日成交
+            (out / "macro_hist.json").write_text(json.dumps({"items": {"pcr": items["pcr"]["hist"], "fut_oi": items["fut_oi"]["hist"]}}))
+            calls.clear()
+            fd.fetch_derivs(Tx(), fd.SourceReport(), out)
+            self.assertNotIn("TaiwanOptionDaily", calls)
+            # 額度用完：不用 FinMind，沿用上一份卡片
+            (out / "macro.json").write_text(json.dumps({"items": [items["fut_oi"]]}))
+            again = fd.fetch_derivs(Tx(), fd.SourceReport(), out, use_finmind=False)
+            self.assertIn("fut_oi", [i["key"] for i in again])
+
+    def test_non_json_error_shows_response_head(self):
+        with self.assertRaises(RuntimeError) as cm:
+            fd._loads("<html><body>Access Denied</body></html>", "https://openapi.taifex.com.tw/v1/PutCallRatio?x=1")
+        self.assertIn("/v1/PutCallRatio", str(cm.exception))
+        self.assertIn("Access Denied", str(cm.exception))
+        self.assertNotIn("x=1", str(cm.exception))
+
+    def test_yahoo_429_switches_host(self):
+        seen = []
+
+        class Tx:
+            def get_json(self, url, params=None, kind="public"):
+                seen.append(url.split("/")[2])
+                if "query1." in url:
+                    raise RuntimeError("GET failed: /v8/finance/chart/%5EVIX (HTTP Error 429: Too Many Requests)")
+                return {"chart": {"result": [{"meta": {"regularMarketPrice": 16.0, "chartPreviousClose": 15.0, "regularMarketTime": 1766100000,
+                                                       "gmtoffset": -18000}, "timestamp": [1766000000, 1766100000],
+                                              "indicators": {"quote": [{"close": [15.0, 16.0]}]}}]}}
+        self.assertIsNotNone(fd.yahoo(Tx(), "^VIX"))
+        self.assertEqual(seen, ["query1.finance.yahoo.com", "query2.finance.yahoo.com"])
+
+    def test_stale_macro_cards_are_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "macro.json").write_text(json.dumps({"items": [{"key": "vix", "value": 16}, {"key": "taiex", "value": 1}]}))
+            got = fd.keep_prev_cards([{"key": "taiex", "value": 2}], out)
+            self.assertEqual(got, [{"key": "taiex", "value": 2}, {"key": "vix", "value": 16, "stale": True}])
+
+    def test_capital_reduction_queries_only_suspects(self):
+        calls = []
+
+        class Tx:
+            finmind_requests = 0
+
+            def get_json(self, url, params=None, kind="public"):
+                calls.append(((params or {}).get("dataset"), (params or {}).get("data_id")))
+                return {"status": 200, "data": []}
+        prev = {"rows": {"3041": [["2025-01-05", 15.0, 10.0, "減資"]]}}
+        r = fd.SourceReport()
+        act = fd.fetch_corp_actions(Tx(), r, dt.date(2026, 12, 18), prev, [])
+        self.assertNotIn(("TaiwanStockCapitalReductionReferencePrice", None), calls)       # 不再做必定 400 的全市場查詢
+        self.assertEqual(act["rows"]["3041"], [["2025-01-05", 15.0, 10.0, "減資"]])
+        self.assertTrue(r.items["finmind_減資"]["ok"])
+        calls.clear()
+        fd.fetch_corp_actions(Tx(), fd.SourceReport(), dt.date(2026, 12, 18), prev, ["7610"])
+        self.assertIn(("TaiwanStockCapitalReductionReferencePrice", "7610"), calls)
+
+    def test_listing_dates_and_search_codes(self):
+        got = fd.parse_companies([{"公司代號": "7610", "上市日期": "20250909"}, {"SecuritiesCompanyCode": "5289", "DateOfListing": "20131127"},
+                                  {"公司代號": "1234", "上市日期": ""}])
+        self.assertEqual(got, {"7610": ["2025-09-09"], "5289": ["2013-11-27"]})
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "companies.json").write_text(json.dumps({"rows": got}))
+            sc = fd.add_company_cols(fd.add_company_cols({"cols": ["code"], "rows": [["7610"], ["2330"]]}, Path(d)), Path(d))
+            self.assertEqual(sc, {"cols": ["code", "listed"], "rows": [["7610", "2025-09-09"], ["2330", None]]})
+        # 搜尋清單的代號規則不能被注意股的規則覆蓋（特別股、ETF）
+        self.assertTrue(fd.STOCK_CODE.fullmatch("2881A") and fd.STOCK_CODE.fullmatch("00981A"))
+        self.assertFalse(fd.ALERT_CODE.fullmatch("037648"))
 
 
 class MergeHist(unittest.TestCase):

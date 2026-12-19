@@ -93,8 +93,9 @@ export function renderMacro(host, items, onOpen) {
   host.replaceChildren(
     h('span', { class: 'strip-label' }, '總經'),
     h('div', { class: 'chips' }, ...items.map((m) => h('button', {
-      type: 'button', class: 'chip', 'data-key': m.key,
-      title: `${m.source}，${F.when(m.time)}｜點擊查看歷史紀錄`,
+      type: 'button', class: m.stale ? 'chip stale' : 'chip', 'data-key': m.key,
+      // stale：這次更新沒抓到（例如 Yahoo 暫時限流），沿用上一份
+      title: `${m.source}，${F.when(m.time)}${m.stale ? '（這次更新沒抓到，沿用上一份）' : ''}｜點擊查看歷史紀錄`,
       'aria-label': `${m.label} ${macroFmt(m.key, m.value)}，查看歷史紀錄`,
       on: { click: () => onOpen?.(m) },
     },

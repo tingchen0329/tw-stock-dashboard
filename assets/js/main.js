@@ -235,7 +235,8 @@ async function showStock(code) {
       sbl: state.sbl, alerts: state.boot.alerts, today: alertDay() });
     cur.summary.peers = state.peerData.tw ? peerStats(state.peerData.tw, code, 'industry') : null;
     if (state.peerData.tw && !state.screenIdx) state.screenIdx = screenIndex(state.peerData.tw);
-    cur.summary.checks = checkStock({ info, mkt, asOf, quote, tables, screen: state.screenIdx?.get(code) ?? null, actions });
+    cur.summary.checks = checkStock({ info, mkt, asOf, quote, tables, screen: state.screenIdx?.get(code) ?? null, actions,
+      known: state.boot.meta?.knownChecks?.[code] ?? null });
     cur.lastMeta = meta;
     if (!info.name && cur.summary.info) cur.summary.info.name = code;
     cur.cleanup?.();

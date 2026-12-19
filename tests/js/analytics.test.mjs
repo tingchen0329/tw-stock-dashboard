@@ -218,3 +218,21 @@ test('集保：散戶（10 張以下）週變化與籌碼集中度；舊資料�
   assert.equal(concentration(0.03, -0.03).key, 'flat');                 // 變化太小視為持平
   assert.equal(concentration(0.3, 0.2).key, 'flat');                    // 同向不判定
 });
+
+test('借券賣出餘額 v2 格式（共用日期、餘額序列、最新一列）與舊格式結果相同', async () => {
+  const { sblStats } = await import('../../assets/js/analytics.js');
+  const cols = ['date', 'bal', 'prev', 'sell', 'ret', 'short'];
+  const dates = Array.from({ length: 25 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+  const bal = dates.map((_, i) => 1000 + i * 10);
+  const old = { cols, rows: { 2330: dates.map((d, i) => [d, bal[i], i ? bal[i - 1] : null, 5, 3, 9]) } };
+  const v2 = { format: 2, cols, dates, bal: { 2330: bal }, last: { 2330: [dates[24], bal[24], bal[23], 5, 3, 9] } };
+  const a = sblStats(old, '2330');
+  const b = sblStats(v2, '2330');
+  for (const k of ['bal', 'chg1', 'chg5', 'chg20', 'sell', 'ret', 'short', 'n', 'date']) assert.equal(b[k], a[k], k);
+  assert.deepEqual(b.series.bal, a.series.bal);
+  assert.equal(b.chg20, 200);
+  assert.equal(sblStats(v2, '9999'), null);
+  // 某幾天沒有資料（null）：跳過
+  const gap = { ...v2, bal: { 2330: bal.map((x, i) => (i === 10 ? null : x)) } };
+  assert.equal(sblStats(gap, '2330').n, 24);
+});

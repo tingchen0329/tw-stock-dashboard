@@ -35,9 +35,17 @@ export const TW_LIMIT_PCT = 10.5;
  * @param {string|null} p.today    台北日期（判斷資料是否停更），預設用股價最後一天
  * @param {Array|null} p.actions   actions.json 這一檔的減資 / 變更面額 / 分割事件（恢復買賣日不算異常）
  */
-export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables = {}, screen = null, today = null, actions = null }) {
+export const EPS_SHARE_TOL = 0.08;     // 各季 EPS 加總 vs 累計 EPS：差異在 8% 內視為股數變動造成（只提示）
+
+/**
+ * @param {object} [known]  已人工確認的項目 {檢查 key: 說明}（config/known_checks.json）：警告改為提示並附上說明
+ */
+export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables = {}, screen = null, today = null, actions = null, known = null }) {
   const out = [];
-  const add = (level, key, label, msg) => out.push({ level, key, label, msg });
+  const add = (level, key, label, msg) => {
+    if (level === 'warn' && known?.[key]) out.push({ level: 'info', key, label, msg: `${msg}（已確認：${known[key]}）`, known: true });
+    else out.push({ level, key, label, msg });
+  };
   const us = info.market === 'us';
   const etf = us ? false : String(info.code).startsWith('00');
   const ps = priceSeries(tables.price);
@@ -102,7 +110,12 @@ export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables =
       const sum = qs.filter((x) => need.includes(x.date)).reduce((a, x) => a + x.eps, 0);
       const diff = Math.abs(sum - screen.eps);
       if (diff > Math.max(0.02, Math.abs(screen.eps) * 0.02)) {
-        add('warn', 'eps', 'EPS', `${screen.epsPeriod} 累計：官方 ${f2(screen.eps)} 元 ≠ FinMind 加總 ${f2(sum)} 元`);
+        // 累計 EPS = 累計淨利 ÷ 期間加權平均股數；年度中股數變動（增資、員工酬勞、可轉債轉換、庫藏股）時，
+        // 各季 EPS 加總本來就不等於累計 EPS → 差異小的只提示；網頁的本益比等以官方數字為準
+        const rel = Math.abs(screen.eps) > 0 ? diff / Math.abs(screen.eps) : Infinity;
+        const minor = rel <= EPS_SHARE_TOL;
+        add(minor ? 'info' : 'warn', 'eps', 'EPS', `${screen.epsPeriod} 累計：官方 ${f2(screen.eps)} 元 ≠ FinMind 加總 ${f2(sum)} 元（差 ${f2(rel * 100)}%）`
+          + (minor ? '：年度中股數變動時，各季 EPS 加總本來就不等於累計 EPS，以官方為準' : '：差異過大，以官方為準，FinMind 單季 EPS 可能有誤'));
       } else add('ok', 'eps', 'EPS', `${screen.epsPeriod} 累計 EPS 與官方一致（${f2(screen.eps)} 元）`);
     }
   }
@@ -110,11 +123,19 @@ export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables =
   /* ── 2a. 單日漲跌超過限制（台股） ── */
   const exDates = new Set([...rowsOf(tables.divResult).map((r) => r.date), ...(actions || []).map((a) => a[0])]);
   const limit = us ? 40 : TW_LIMIT_PCT;
+  // 上市（櫃）前的興櫃期間、上市後前 5 個交易日沒有漲跌幅限制（上市日期：證交所 / 櫃買公司基本資料）
+  const listed = !us && /^\d{4}-\d{2}-\d{2}$/.test(screen?.listed || '') ? screen.listed : null;
+  const i0 = listed ? ps.dates.findIndex((d) => d >= listed) : -1;
+  const free = (i) => listed && (ps.dates[i] < listed || (i0 >= 0 && i < i0 + 5));
   const jumps = [];
+  const freeJumps = [];
   for (let i = 1; i < n; i++) {
     const p = ps.close[i - 1];
     const chg = p ? (ps.close[i] / p - 1) * 100 : 0;
-    if (Math.abs(chg) > limit && !exDates.has(ps.dates[i])) jumps.push(`${ps.dates[i]}（${chg > 0 ? '+' : ''}${f2(chg)}%）`);
+    if (Math.abs(chg) > limit && !exDates.has(ps.dates[i])) (free(i) ? freeJumps : jumps).push(`${ps.dates[i]}（${chg > 0 ? '+' : ''}${f2(chg)}%）`);
+  }
+  if (freeJumps.length) {
+    add('info', 'jumpListing', '上市前後漲跌', `${freeJumps.length} 天單日漲跌超過 ${limit}%，都在 ${listed} 上市前的興櫃期間或上市後前 5 個交易日（沒有漲跌幅限制）：${freeJumps.slice(-3).join('、')}`);
   }
   if (jumps.length) {
     // ETF（含海外成分，無漲跌幅限制）、股利資料還沒載入、美股 → 只提示；一般台股 → 警告
@@ -125,9 +146,15 @@ export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables =
 
   /* ── 2b. OHLC 一致性、重複日期、成交量 0 ── */
   const bad = [];
+  const badFree = [];
   for (let i = 0; i < n; i++) {
     const [o, hi, lo, c] = [ps.open[i], ps.high[i], ps.low[i], ps.close[i]];
-    if ([o, hi, lo, c].every(isNum) && (hi + 1e-9 < Math.max(o, c) || lo - 1e-9 > Math.min(o, c) || lo <= 0)) bad.push(ps.dates[i]);
+    if ([o, hi, lo, c].every(isNum) && (hi + 1e-9 < Math.max(o, c) || lo - 1e-9 > Math.min(o, c) || lo <= 0)) {
+      (listed && ps.dates[i] < listed ? badFree : bad).push(ps.dates[i]);
+    }
+  }
+  if (badFree.length) {
+    add('info', 'ohlcListing', '興櫃期間開高低收', `${badFree.length} 天在 ${listed} 上市前（興櫃議價交易，開盤 / 最高 / 最低的定義和上市後不同）：${badFree.slice(-3).join('、')}`);
   }
   if (bad.length) add('warn', 'ohlc', '開高低收', `${bad.length} 天的最高 / 最低價與開盤、收盤矛盾：${bad.slice(-3).join('、')}`);
   else add('ok', 'ohlc', '開高低收', '每日最高 ≥ 開盤、收盤 ≥ 最低');

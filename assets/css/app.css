@@ -425,3 +425,4 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; color:
 .bt-overfit h4 { margin: 0 0 6px; font-size: 14px; }
 .bt-dsr { font-size: 14px; margin: 6px 0; }
 .bt-dsr .btn { margin-left: 8px; }
+.chip.stale .v { opacity: .65; }

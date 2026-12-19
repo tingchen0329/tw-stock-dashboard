@@ -756,11 +756,22 @@ export function concentration(bigChg, retailChg, eps = 0.05) {
  * days = 餘額 ÷ 近 20 日平均成交量：全部回補大約要幾天的成交量（越高代表空方部位相對越重）
  */
 export function sblStats(sbl, code, ps = null) {
-  const list = sbl?.rows?.[code];
-  if (!list?.length) return null;
-  const cols = sbl.cols || ['date', 'bal', 'prev', 'sell', 'ret', 'short'];
-  const xs = list.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? null])));
-  const cur = last(xs);
+  const cols = sbl?.cols || ['date', 'bal', 'prev', 'sell', 'ret', 'short'];
+  const obj = (r) => Object.fromEntries(cols.map((c, i) => [c, r?.[i] ?? null]));
+  let xs;
+  let cur;
+  if (sbl?.format === 2) {                       // v2：共用日期 + 餘額序列 + 最新一列
+    const bal = sbl.bal?.[code];
+    if (!bal || !sbl.last?.[code]) return null;
+    xs = sbl.dates.map((date, i) => ({ date, bal: bal[i] })).filter((x) => isNum(x.bal));
+    cur = obj(sbl.last[code]);
+    if (!xs.length || last(xs).date !== cur.date) xs.push({ date: cur.date, bal: cur.bal });
+  } else {
+    const list = sbl?.rows?.[code];
+    if (!list?.length) return null;
+    xs = list.map(obj);
+    cur = last(xs);
+  }
   const ago = (n) => (xs.length > n ? xs[xs.length - 1 - n] : null);
   const d = (b) => (b && isNum(cur.bal) && isNum(b.bal) ? cur.bal - b.bal : null);
   const vols = (ps?.volume ?? []).slice(-20).filter(isNum);

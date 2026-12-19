@@ -46,30 +46,59 @@ jobs:
   build:
     runs-on: ubuntu-24.04   # 固定版本：ubuntu-latest 正在換成 Ubuntu 26
     timeout-minutes: 20
+    outputs:
+      deploy: ${{ steps.ready.outputs.deploy }}
+    env:
+      MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'smart') || 'auto' }}
     steps:
       - uses: actions/checkout@v7
 
+      # 先決定這次要不要做（只用系統內建的 Python、只下載 meta.json，約 5 秒）：
+      #   smart 模式 10 分鐘內剛更新過（重複觸發）、或週末已更新過美股收盤 → skip，後面的步驟全部略過、不部署
+      - name: Plan
+        id: plan
+        run: |
+          SITE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          echo "SITE_URL=$SITE_URL" >> "$GITHUB_ENV"
+          python3 scripts/fetch_data.py --plan --mode "$MODE" --out /tmp/plan --base-url "$SITE_URL"
+
       - uses: actions/setup-python@v7
+        if: steps.plan.outputs.mode != 'skip'
         with:
           python-version: "3.12"
 
       - uses: actions/setup-node@v7
+        if: steps.plan.outputs.mode != 'skip'
         with:
           node-version: "22"
 
+      # 網站暫時取不到（GitHub Pages 503）時的備援：上次成功執行存的資料。沒有就不部署（不從頭抓，避免清掉累積的歷史）
+      - name: Restore last data (fallback)
+        if: steps.plan.outputs.mode != 'skip'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .data-cache
+          key: site-data-${{ github.run_id }}
+          restore-keys: site-data-
+
       - name: Unit tests
+        if: steps.plan.outputs.mode != 'skip'
         run: |
           pip install -q -r tests/requirements.txt   # TA-Lib（指標驗證）、Hypothesis（性質測試）
           python -m unittest discover -s tests/py
           node --test "tests/js/*.test.mjs"
 
       - name: Assemble static site
+        if: steps.plan.outputs.mode != 'skip'
         run: |
           mkdir -p _site
           cp -r index.html assets _site/
           touch _site/.nojekyll
 
       - name: Fetch data (FinMind token from Secrets)
+        id: fetch
+        if: steps.plan.outputs.mode != 'skip'
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}   # SEC EDGAR 要求 User-Agent 含聯絡方式（見 docs/SETUP.md）
@@ -79,17 +108,32 @@ jobs:
           #   full  個股資料全部重抓（FinMind 個股資料本來就只在收盤後更新）
           #   auto  push 預設：行情、盤中價、總經；個股只抓網站上還沒有的
           #   macro 只更新總經（台指期夜盤、美股）
-          # 都會先取回網站上目前的資料；取不到時自動改成 full。額度用完時，沒抓到的個股沿用上一份
-          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'smart') || 'auto' }}
+          # 都會先取回網站上目前的資料（每個檔案最多重試 4 次）；取不到改用 Actions 快取；都沒有 → 這次不部署
+          # （只有手動選 full 才會從頭抓）。額度用完時，沒抓到的個股沿用上一份
+          PLANNED: ${{ steps.plan.outputs.mode }}
+          ALLOW_FRESH: ${{ inputs.mode == 'full' && '--allow-fresh' || '' }}
         run: |
-          python scripts/fetch_data.py --out _site/data --mode "$MODE" \
-            --base-url "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          python scripts/fetch_data.py --out _site/data --mode "$PLANNED" --base-url "$SITE_URL" \
+            --fallback-dir .data-cache $ALLOW_FRESH
 
       - name: Build overview table
+        if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
         run: node scripts/build_overview.mjs _site/data
 
+      - name: Save data for next run (fallback)
+        if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
+        continue-on-error: true
+        run: rm -rf .data-cache && cp -r _site/data .data-cache
+
+      - uses: actions/cache/save@v4
+        if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
+        continue-on-error: true
+        with:
+          path: .data-cache
+          key: site-data-${{ github.run_id }}
+
       - name: Annotate failed sources
-        if: always()
+        if: always() && steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
         # 失敗的資料源以 warning 註記顯示在執行頁面上方（也可由 API 讀取，方便遠端檢查）
         run: |
           python - <<'EOF'
@@ -128,7 +172,7 @@ jobs:
           EOF
 
       - name: Summary
-        if: always()
+        if: always() && steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
         run: |
           python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import json, pathlib
@@ -145,12 +189,18 @@ jobs:
               print(f"| {k} | {'✅' if s['ok'] else '❌'} | {s['rows']} | {s['ms']} ms | {s.get('note','')} |")
           EOF
 
+      - id: ready
+        if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
+        run: echo "deploy=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-pages-artifact@v5
+        if: steps.ready.outputs.deploy == 'true'
         with:
           path: _site
 
   deploy:
     needs: build
+    if: needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-24.04   # 固定版本：ubuntu-latest 正在換成 Ubuntu 26
     environment:
       name: github-pages

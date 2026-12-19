@@ -195,6 +195,11 @@ class HttpTransport:
                 # 307：證交所網站流量大時先設 cookie 再轉址，沒有 cookie 會一直轉址（2026-11-22 擔保維持率實際發生）
                 if e.code not in (307, 429, 500, 502, 503, 504):
                     break
+                # 429：照伺服器的 Retry-After 等（最多 20 秒）；Yahoo 被限流時常一次全部失敗（2026-12 九次）
+                ra = to_num(e.headers.get("Retry-After")) if e.code == 429 and e.headers else None
+                if ra and attempt < retries:
+                    time.sleep(min(ra, 20))
+                    continue
             # http.client.HTTPException 涵蓋 IncompleteRead：伺服器回應到一半斷線
             # （實例 2026-10-20：櫃買法人資料 840 KB 只收到 589 KB）→ 一樣重試
             except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as e:
@@ -236,7 +241,7 @@ class HttpTransport:
                 if wait > 0:
                     time.sleep(wait)
                 self._twse_last = time.monotonic()
-        return json.loads(self._get(url, headers).decode("utf-8-sig"))
+        return _loads(self._get(url, headers).decode("utf-8-sig"), url)
 
     def post_json(self, url: str, body: dict) -> Any:
         """POST JSON（期交所行情 API 用）。Origin / Referer 比照期交所網站本身送出的請求"""
@@ -244,6 +249,15 @@ class HttpTransport:
         headers = {"Content-Type": "application/json;charset=UTF-8", "Origin": origin, "Referer": origin + "/futures/"}
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         return json.loads(self._get(url, headers, data=data).decode("utf-8-sig"))
+
+
+def _loads(text: str, url: str) -> Any:
+    """json.loads；不是 JSON 時錯誤訊息附上回應開頭（被擋時常是 HTML 錯誤頁或空白），方便判斷原因"""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        head = re.sub(r"\s+", " ", text[:80]).strip()
+        raise RuntimeError(f"回應不是 JSON（{urllib.parse.urlsplit(url).path}，{len(text)} 字元，開頭：{head!r}）") from None
 
 
 class FixtureTransport:
@@ -775,9 +789,18 @@ def parse_yahoo_chart(payload: dict) -> dict | None:
 HIST_DAYS = 260            # 總經歷史紀錄：約一年交易日（點總經卡片查看）
 
 
+YAHOO_CHART2 = YAHOO_CHART.replace("query1.", "query2.")             # 同一份資料的另一台主機（各自限流）
+
+
 def yahoo(tx, symbol: str, rng: str = "3mo") -> dict | None:
     sym = urllib.parse.quote(symbol, safe="")
-    return parse_yahoo_chart(tx.get_json(f"{YAHOO_CHART}{sym}", {"range": rng, "interval": "1d"}))
+    params = {"range": rng, "interval": "1d"}
+    try:
+        return parse_yahoo_chart(tx.get_json(f"{YAHOO_CHART}{sym}", params))
+    except RuntimeError as e:
+        if "429" not in str(e):
+            raise
+        return parse_yahoo_chart(tx.get_json(f"{YAHOO_CHART2}{sym}", params))
 
 
 MACRO_YAHOO = [
@@ -1061,6 +1084,13 @@ def fetch_macro(tx, report: SourceReport, today: dt.date, use_finmind: bool) -> 
     return sort_macro(items)
 
 
+def keep_prev_cards(items: list[dict], out: Path) -> list[dict]:
+    """這次沒抓到的總經卡片沿用上一份（標 stale），不讓卡片在 Yahoo 限流等暫時失敗時消失"""
+    prev = {i.get("key"): i for i in (_read_json(out / "macro.json") or {}).get("items", []) if isinstance(i, dict)}
+    have = {i["key"] for i in items}
+    return items + [{**prev[k], "stale": True} for k in MACRO_ORDER if k not in have and k in prev]
+
+
 def sort_macro(items: list[dict]) -> list[dict]:
     return sorted(items, key=lambda x: MACRO_ORDER.index(x["key"]) if x["key"] in MACRO_ORDER else 50)
 
@@ -1097,6 +1127,9 @@ CORP_ACTIONS = [
     ("TaiwanStockSplitPrice", "分割", "after_price", "before_price"),
 ]
 CORP_DAYS = 3 * 366 + 30
+# 全市場查詢一律回 HTTP 400 的資料集（2026-11 起，一個月 71 次）→ 直接只查有異常跳動的個股：
+# 減資恢復買賣一定伴隨參考價調整，日線上會是一次「沒有除權息卻超過漲跌幅」的跳動（unexplained_jumps）
+CORP_PER_STOCK = {"TaiwanStockCapitalReductionReferencePrice"}
 
 
 def unexplained_jumps(out: Path, codes: list[str], known: dict[str, list]) -> list[str]:
@@ -1134,7 +1167,17 @@ def fetch_corp_actions(tx, report: SourceReport, today: dt.date, prev: dict | No
     old = (prev or {}).get("rows") or {}
     rows: dict[str, list] = {}
     for dataset, kind, after_col, before_col in CORP_ACTIONS:
-        got = report.run(f"finmind_{kind}", lambda d=dataset: finmind(tx, d, None, start), count=lambda r: len(r or []))
+        per_stock = dataset in CORP_PER_STOCK
+        if per_stock and not suspects:
+            # 沒有需要查的個股：沿用上一份事件，不花請求、也不算來源失敗
+            n_old = sum(1 for evs in old.values() for e in evs if e[3] == kind)
+            report.items[f"finmind_{kind}"] = {"ok": True, "rows": n_old, "ms": 0,
+                                               "note": "沒有需要查的異常跳動，沿用上一份" if old else "沒有需要查的異常跳動"}
+            for code, evs in old.items():
+                rows.setdefault(code, []).extend(e for e in evs if e[3] == kind)
+            continue
+        got = None if per_stock else report.run(f"finmind_{kind}", lambda d=dataset: finmind(tx, d, None, start),
+                                                count=lambda r: len(r or []))
         if got is None and suspects:
             per: list[dict] = []
             asked: set[str] = set()
@@ -1152,7 +1195,7 @@ def fetch_corp_actions(tx, report: SourceReport, today: dt.date, prev: dict | No
                     per.extend({"stock_id": code, "date": e[0], after_col: e[1], before_col: e[2]} for e in evs if e[3] == kind)
             got = per
             report.items[f"finmind_{kind}"] = {"ok": True, "rows": len(per), "ms": 0,
-                                               "note": f"全市場查詢被拒，改查 {min(len(suspects), 15)} 檔有異常跳動的個股，其餘沿用上一份"}
+                                               "note": f"{'只' if per_stock else '全市場查詢被拒，改'}查 {min(len(suspects), 15)} 檔有異常跳動的個股，其餘沿用上一份"}
         if got == []:                       # 三年內沒有這類事件是正常的，不算來源失敗
             report.items[f"finmind_{kind}"].update(ok=True, note=report.items[f"finmind_{kind}"].get("note") or "期間內沒有事件")
         if got is None:
@@ -1470,7 +1513,7 @@ TPEX_DISPOSAL = f"{TPEX_OPENAPI}/tpex_disposal_information"
 TPEX_WARNING = f"{TPEX_OPENAPI}/tpex_trading_warning_information"
 TPEX_WARNING_NOTE = f"{TPEX_OPENAPI}/tpex_trading_warning_note"
 ALERT_DAYS = 30
-STOCK_CODE = re.compile(r"\d{4}|00\d{3,4}[A-Z]?")       # 股票與 ETF（排除權證 03xxxx、債券等）
+ALERT_CODE = re.compile(r"\d{4}|00\d{3,4}[A-Z]?")       # 股票與 ETF（排除權證 03xxxx、債券等）；另取名：v7.3 曾誤用 STOCK_CODE 覆蓋掉搜尋清單用的同名規則
 
 
 def _period(s: Any) -> tuple[str | None, str | None]:
@@ -1490,7 +1533,7 @@ def parse_disposal(rows: Any, market: str) -> list[dict]:
     for r in rows if isinstance(rows, list) else []:
         code = str(pick(r, "Code", "SecuritiesCompanyCode") or "").strip()
         start, end = _period(pick(r, "DispositionPeriod"))
-        if not STOCK_CODE.fullmatch(code) or not end:
+        if not ALERT_CODE.fullmatch(code) or not end:
             continue
         detail = re.sub(r"\s+", " ", str(pick(r, "Detail", "DisposalCondition") or "")).strip()
         m = re.search(r"約每[^）)，,]{1,6}?分鐘撮合一次", detail)
@@ -1507,7 +1550,7 @@ def parse_notice(rows: Any, market: str) -> list[dict]:
     for r in rows if isinstance(rows, list) else []:
         code = str(pick(r, "Code", "SecuritiesCompanyCode") or "").strip()
         d = roc_to_iso(pick(r, "Date"))
-        if not STOCK_CODE.fullmatch(code) or not d:            # 證交所非交易日回傳一筆空白列
+        if not ALERT_CODE.fullmatch(code) or not d:            # 證交所非交易日回傳一筆空白列
             continue
         n = to_num(pick(r, "NumberOfAnnouncement"))
         out.append({"code": code, "name": str(pick(r, "Name", "CompanyName") or "").strip(), "market": market, "date": d,
@@ -1521,7 +1564,7 @@ def parse_watch(rows: Any, market: str) -> list[dict]:
     for r in rows if isinstance(rows, list) else []:
         code = str(pick(r, "Code", "SecuritiesCompanyCode") or "").strip()
         text = str(pick(r, "RecentlyMetAttentionSecuritiesCriteria", "AccumulationSituation") or "").strip()
-        if not STOCK_CODE.fullmatch(code) or not text:
+        if not ALERT_CODE.fullmatch(code) or not text:
             continue
         out.append({"code": code, "name": str(pick(r, "Name", "CompanyName") or "").strip(), "market": market,
                     "date": _roc_text_date(text) or roc_to_iso(pick(r, "Date")), "text": text})
@@ -1599,32 +1642,124 @@ def parse_fut_inst(rows: Any) -> tuple[str, dict[str, float | None]]:
     return date, by
 
 
-def fetch_derivs(tx, report: SourceReport, out: Path) -> list[dict]:
+FUT_BACKFILL_DAYS = 400       # 外資台指期歷史不到 60 天時，用 FinMind 一次補約一年（1 次請求）
+
+
+def fut_from_finmind(tx, since: str) -> dict[str, dict[str, float | None]]:
+    """FinMind TaiwanFuturesInstitutionalInvestors（TX = 臺股期貨大台）→ {日期: {foreign, trust, dealer} 淨未平倉口數}"""
+    by: dict[str, dict] = {}
+    for r in finmind(tx, "TaiwanFuturesInstitutionalInvestors", "TX", since):
+        who = str(r.get("institutional_investors", ""))
+        k = "foreign" if "外資" in who else "trust" if "投信" in who else "dealer" if "自營" in who else None
+        lo, sh, d = to_num(r.get("long_open_interest_balance_volume")), to_num(r.get("short_open_interest_balance_volume")), r.get("date")
+        if k and d and lo is not None and sh is not None:
+            by.setdefault(d, {})[k] = lo - sh
+    return {d: v for d, v in by.items() if v.get("foreign") is not None}
+
+
+def _opt_expiry(code: str) -> dt.date | None:
+    """
+    臺指選擇權契約代號 → 到期日：202701 月選（第 3 個週三）、202612W4 週三週選（第 4 個週三）、
+    202612F3 週五週選（第 3 個週五）。遇假日順延的情況不處理（少數幾天 P/C 會略有差異）
+    """
+    m = re.fullmatch(r"(\d{4})(\d{2})(?:([WF])(\d))?", str(code).strip())
+    if not m:
+        return None
+    y, mo, kind, n = int(m[1]), int(m[2]), m[3], int(m[4] or 3)
+    wd = 4 if kind == "F" else 2
+    first = dt.date(y, mo, 1)
+    d = first + dt.timedelta(days=(wd - first.weekday()) % 7 + 7 * (n - 1))
+    return d if d.month == mo else None
+
+
+def pcr_from_finmind(tx, day: str) -> tuple[float, float] | None:
+    """
+    FinMind TaiwanOptionDaily（TXO，單日約 6,000 筆、1.4 MB）→ (未平倉 P/C %, 成交量 P/C %)，算法對照期交所 PutCallRatio：
+      未平倉：一般交易時段、排除「當天到期」的契約（期交所公布的是結算後的未平倉）
+      成交量：含盤後交易時段、全部契約
+    2026-12-18 實測：未平倉 30,645 / 80,626 = 38.01%、成交量 406,742 / 456,156 = 89.17%，與期交所一致
+    """
+    rows = finmind(tx, "TaiwanOptionDaily", "TXO", day)
+    rows = [r for r in rows if r.get("date") == day]
+    if not rows:
+        return None
+    exp = dt.date.fromisoformat(day)
+    oi = {"put": 0.0, "call": 0.0}
+    vol = {"put": 0.0, "call": 0.0}
+    for r in rows:
+        cp = r.get("call_put")
+        if cp not in oi:
+            continue
+        vol[cp] += to_num(r.get("volume")) or 0
+        if r.get("trading_session", "position") == "position" and _opt_expiry(r.get("contract_date", "")) != exp:
+            oi[cp] += to_num(r.get("open_interest")) or 0
+    if not oi["call"] or not vol["call"]:
+        return None
+    return round(oi["put"] / oi["call"] * 100, 2), round(vol["put"] / vol["call"] * 100, 2)
+
+
+def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) -> list[dict]:
+    """
+    期交所 OpenAPI 優先；失敗時改用 FinMind（2026-12-10 起期交所 OpenAPI 在 GitHub 機房一律回非 JSON，
+    台灣網路正常 → 疑似擋海外 / 雲端 IP）。外資台指期歷史不足時一次用 FinMind 補約一年。
+    """
     old = ((_read_json(out / "macro_hist.json") or {}).get("items") or {})
     items = []
 
-    def card(key: str, label: str, hist: dict, extra: dict, unit: str) -> dict | None:
+    def card(key: str, label: str, hist: dict, extra: dict, unit: str, source: str) -> dict | None:
         d, c = hist["dates"], hist["close"]
         if not c:
             return None
         v, p = c[-1], (c[-2] if len(c) > 1 else None)
-        return {"key": key, "label": label, "source": "期交所", "value": v, "prev": p,
+        return {"key": key, "label": label, "source": source, "value": v, "prev": p,
                 "change": round(v - p, 2) if p is not None else None,
                 "changePct": round((v / p - 1) * 100, 2) if p and unit != "口" else None,
                 "time": d[-1], "day": d[-1], "unit": unit, "hist": hist, **extra}
 
+    def fallback_ok(name: str, why: str, rows: int) -> None:
+        err = report.items.get(name, {}).get("error") or report.items.get(name, {}).get("note") or ""
+        report.items[name] = {"ok": True, "rows": rows, "ms": 0, "note": f"{why}（期交所 OpenAPI：{str(err)[:60]}）"}
+
+    # ── 外資台指期淨未平倉 ──
+    pts: dict[str, dict] = {}
+    src = "期交所"
     res = report.run("taifex_fut_inst", lambda: parse_fut_inst(tx.get_json(TAIFEX_FUT_INST)), count=lambda r: len(r[1]))
     if res:
-        date, by = res
-        hist = _merge_hist(old.get("fut_oi"), {date: by["foreign"]},
-                           {"trust": {date: by.get("trust")}, "dealer": {date: by.get("dealer")}})
+        pts[res[0]] = res[1]
+    oh = old.get("fut_oi") or {}
+    short = len(oh.get("dates") or []) < 60
+    if use_finmind and (not res or short):
+        last = (oh.get("dates") or [None])[-1]
+        since = (now_tpe().date() - dt.timedelta(days=FUT_BACKFILL_DAYS)).isoformat() if short or not last else last
+        try:
+            fm = fut_from_finmind(tx, since)
+        except QuotaExceeded:
+            raise
+        except Exception as e:  # noqa: BLE001
+            fm = {}
+            log(f"FinMind 期貨法人也失敗：{str(e)[:100]}")
+        for d, v in fm.items():
+            pts.setdefault(d, v)                     # 同一天以期交所為準
+        if fm and not res:
+            src = "FinMind（期交所）"
+            fallback_ok("taifex_fut_inst", f"改用 FinMind，補 {len(fm)} 天", len(fm))
+        elif fm:
+            report.items["taifex_fut_inst"]["note"] = f"另用 FinMind 補歷史 {len(fm)} 天"
+    if pts:
+        hist = _merge_hist(oh or None, {d: v["foreign"] for d, v in pts.items()},
+                           {"trust": {d: v.get("trust") for d, v in pts.items()},
+                            "dealer": {d: v.get("dealer") for d, v in pts.items()}})
+        lastd = hist["dates"][-1]
+        lv = pts.get(lastd) or {}
         item = card("fut_oi", "外資台指淨單(口)", hist, {
-            "trust": by.get("trust"), "dealer": by.get("dealer"),
+            "trust": lv.get("trust", hist["trust"][-1] if hist.get("trust") else None),
+            "dealer": lv.get("dealer", hist["dealer"][-1] if hist.get("dealer") else None),
             "note": "外資及陸資在臺股期貨（大台）的多單減空單未平倉口數；負數 = 淨空單。只計大台，不含小台、微台",
-        }, "口")
+        }, "口", src)
         if item:
             items.append(item)
 
+    # ── 臺指選擇權 Put/Call 比 ──
     def pcr():
         rows = tx.get_json(TAIFEX_PCR)
         rows = [r for r in rows if isinstance(r, dict) and _ymd(r.get("Date"))] if isinstance(rows, list) else []
@@ -1632,15 +1767,34 @@ def fetch_derivs(tx, report: SourceReport, out: Path) -> list[dict]:
             raise RuntimeError("沒有 Put/Call 比資料")
         return rows
     res = report.run("taifex_pcr", pcr)
+    ph = old.get("pcr") or {}
     if res:
-        pts = {_ymd(r["Date"]): to_num(r.get("PutCallOIRatio%")) for r in res}
+        pts_p = {_ymd(r["Date"]): to_num(r.get("PutCallOIRatio%")) for r in res}
         vol = {_ymd(r["Date"]): to_num(r.get("PutCallVolumeRatio%")) for r in res}
-        hist = _merge_hist(old.get("pcr"), pts, {"vol": vol})
-        lastd = max(pts)
+        src_p = "期交所"
+    else:
+        pts_p, vol, src_p = {}, {}, "FinMind（期交所）"
+        # 只算最近一個交易日（證交所收盤日），已經有就不重抓（單日 1.4 MB）
+        day = ((_read_json(out / "market.json") or {}).get("asOf") or {}).get("twse")
+        if use_finmind and day and day not in (ph.get("dates") or []):
+            try:
+                got = pcr_from_finmind(tx, day)
+            except QuotaExceeded:
+                raise
+            except Exception as e:  # noqa: BLE001
+                got = None
+                log(f"FinMind 選擇權也失敗：{str(e)[:100]}")
+            if got:
+                pts_p, vol = {day: got[0]}, {day: got[1]}
+                fallback_ok("taifex_pcr", f"改用 FinMind 選擇權日成交計算 {day}", 1)
+        elif ph.get("dates"):
+            fallback_ok("taifex_pcr", f"已有 {ph['dates'][-1]}，不重算", 0)
+    if pts_p or ph.get("dates"):
+        hist = _merge_hist(ph or None, pts_p, {"vol": vol})
         item = card("pcr", "P/C 未平倉比", hist, {
-            "vol": vol.get(lastd),
+            "vol": hist["vol"][-1] if hist.get("vol") else None,
             "note": "臺指選擇權：賣權（Put）未平倉口數 ÷ 買權（Call）未平倉口數",
-        }, "%")
+        }, "%", src_p if pts_p else (ph.get("source") or "期交所"))
         if item:
             items.append(item)
     prev_items = {i.get("key"): i for i in (_read_json(out / "macro.json") or {}).get("items", [])}
@@ -1675,15 +1829,44 @@ def parse_sbl(payload: Any) -> tuple[str | None, dict[str, list]]:
     rows = {}
     for r in data:
         code = str(r[0]).strip()
-        if STOCK_CODE.fullmatch(code) and len(r) > 12:
+        if ALERT_CODE.fullmatch(code) and len(r) > 12:
             rows[code] = [lots(r[12]), lots(r[8]), lots(r[9]), lots(r[10]), lots(r[6])]
     return _ymd(payload.get("date") or tb.get("date")), rows
+
+
+def sbl_pack(rows: dict[str, dict[str, list]]) -> dict:
+    """
+    sbl.json v2（個股頁背景載入，v7.3 的逐列格式約 250 KB → 約 60 KB）：
+      dates 共用日期、bal {代號: 借券賣出餘額（與 dates 對齊，缺的日子 null）}、
+      last {代號: 最新一天完整一列 [日期, 餘額, 前日餘額, 當日賣出, 當日還券, 融券餘額]}
+    """
+    dates = sorted({d for v in rows.values() for d in v})[-SBL_DAYS:]
+    bal, last = {}, {}
+    for c, v in rows.items():
+        if not v:
+            continue
+        bal[c] = [v[d][1] if d in v else None for d in dates]
+        last[c] = v[max(v)]
+    return {"format": 2, "cols": SBL_COLS, "dates": dates, "bal": bal, "last": last}
+
+
+def sbl_rows_of(prev: dict) -> dict[str, dict[str, list]]:
+    """讀上一份 sbl.json（v2 或 v7.3 的逐列格式）→ {代號: {日期: 列}}"""
+    if prev.get("format") == 2:
+        dates = prev.get("dates") or []
+        rows: dict[str, dict[str, list]] = {}
+        for c, vals in (prev.get("bal") or {}).items():
+            rows[c] = {d: [d, v, None, None, None, None] for d, v in zip(dates, vals) if v is not None}
+        for c, r in (prev.get("last") or {}).items():
+            rows.setdefault(c, {})[r[0]] = list(r)
+        return rows
+    return {c: {r[0]: r for r in v} for c, v in (prev.get("rows") or {}).items()}
 
 
 def update_sbl(tx, report: SourceReport, out: Path, today: dt.date, codes: list[str]) -> dict[str, int]:
     sp, ap = out / "sbl.json", out / "sbl_all.json"
     prev, prev_all = _read_json(sp) or {}, _read_json(ap) or {}
-    rows: dict[str, dict[str, list]] = {c: {r[0]: r for r in v} for c, v in (prev.get("rows") or {}).items()}
+    rows: dict[str, dict[str, list]] = sbl_rows_of(prev)
     seen: dict[str, set] = {m: set(v) for m, v in (prev.get("days") or {}).items()}
     trade_days = [d for d in (read_bench(out).get("tw") or {}).get("dates") or [] if d <= today.isoformat()][-SBL_DAYS:]
     want = set(codes)
@@ -1726,12 +1909,62 @@ def update_sbl(tx, report: SourceReport, out: Path, today: dt.date, codes: list[
             report.items[f"{market}_sbl"]["note"] = f"資料日期 {res[0]}" + (f"，補歷史 {res[2]} 天" if res[2] else "")
     if not any(report.items.get(f"{m}_sbl", {}).get("ok") for m in ("twse", "tpex")):
         return {p.name: p.stat().st_size for p in (sp, ap) if p.exists()}
-    out_rows = {c: [v[d] for d in sorted(v)][-SBL_DAYS:] for c, v in rows.items() if c in want}
     asof = max((x.get("asOf") or "" for x in all_out.values()), default=None)
-    sizes = {sp.name: write_json(sp, {"asOf": asof, "cols": SBL_COLS, "rows": {c: v for c, v in out_rows.items() if v},
+    sizes = {sp.name: write_json(sp, {"asOf": asof, **sbl_pack({c: v for c, v in rows.items() if c in want}),
                                       "days": {m: sorted(v)[-SBL_DAYS:] for m, v in seen.items()}})}
     sizes[ap.name] = write_json(ap, all_out)
     return sizes
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 上市 / 上櫃日期（證交所 t187ap03_L、櫃買 mopsfin_t187ap03_O 公司基本資料）→ companies.json
+#   資料驗證用：上市前的興櫃期間、上市後前 5 個交易日沒有漲跌幅限制，價格跳動不算異常
+#   基本資料很少變動 → 完整更新或超過 7 天才重抓（約 2 MB，不花 FinMind）
+# ──────────────────────────────────────────────────────────────────────
+TWSE_COMPANY = f"{TWSE_OPENAPI}/opendata/t187ap03_L"
+TPEX_COMPANY = f"{TPEX_OPENAPI}/mopsfin_t187ap03_O"
+COMPANY_DAYS = 7
+
+
+def parse_companies(rows: Any) -> dict[str, list]:
+    out = {}
+    for r in rows if isinstance(rows, list) else []:
+        code = _code(r)
+        listed = roc_to_iso(pick(r, "上市日期", "DateOfListing", "上櫃日期"))
+        if code and listed:
+            out[code] = [listed]
+    return out
+
+
+def update_companies(tx, report: SourceReport, out: Path, today: dt.date, force: bool) -> dict[str, int]:
+    path = out / "companies.json"
+    prev = _read_json(path) or {}
+    fresh = prev.get("asOf") and prev["asOf"] >= (today - dt.timedelta(days=COMPANY_DAYS)).isoformat()
+    if fresh and not force:
+        return {path.name: path.stat().st_size}
+    rows = dict(prev.get("rows") or {})
+    got = 0
+    for market, url in (("twse", TWSE_COMPANY), ("tpex", TPEX_COMPANY)):
+        res = report.run(f"{market}_companies", lambda u=url: parse_companies(tx.get_json(u)))
+        if res:
+            rows.update(res)
+            got += 1
+    if not got:
+        return {path.name: path.stat().st_size} if path.exists() else {}
+    return {path.name: write_json(path, {"asOf": today.isoformat(), "cols": ["listed"], "rows": rows})}
+
+
+def add_company_cols(screen: dict, out: Path) -> dict:
+    """選股表加上上市（櫃）日期（重複執行時先拿掉舊欄位）"""
+    rows = (_read_json(out / "companies.json") or {}).get("rows") or {}
+    extra = ["listed"]
+    keep = [i for i, c in enumerate(screen["cols"]) if c not in extra]
+    code_i = screen["cols"].index("code")
+    screen["cols"] = [screen["cols"][i] for i in keep] + extra
+    for n, r in enumerate(screen["rows"]):
+        x = rows.get(r[code_i])
+        screen["rows"][n] = [r[i] for i in keep] + [x[0] if x else None]
+    return screen
 
 
 def add_sbl_cols(screen: dict, out: Path) -> dict:
@@ -1976,28 +2209,147 @@ def clock(today: dt.date) -> dt.datetime:
 # ──────────────────────────────────────────────────────────────────────
 # 增量更新：從已部署的網站取回上一份資料，只重抓需要的部分（見 main 的 --mode）
 # ──────────────────────────────────────────────────────────────────────
-def restore_previous(base_url: str, out: Path) -> dict | None:
-    """下載目前線上的完整資料到 out。任何一個檔案失敗就回傳 None（呼叫端改從頭抓）"""
-    stamp = int(time.time())
-    def get(rel: str) -> bytes:
-        # ?cb= 讓 GitHub Pages 的 CDN 快取（約 10 分鐘）失效，確保拿到同一版的檔案
-        req = urllib.request.Request(f"{base_url.rstrip('/')}/data/{rel}?cb={stamp}",
-                                     headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            return resp.read()
-    try:
-        meta = json.loads(get("meta.json"))
-        if meta.get("schema") != 1 or not isinstance(meta.get("bytes"), dict):
-            return None
-        for rel in set(meta["bytes"]) | {"datasets.json"}:
-            raw = get(rel)
+RESTORE_WAITS = (0, 3, 10, 30)       # 取回上一份資料：每個檔案最多試 4 次（秒）。GitHub Pages 偶爾回 503（2026-12 一個月 15 次）
+
+
+class SiteMissing(Exception):
+    """網站上沒有 meta.json（HTTP 404）：還沒部署過，可以從頭抓"""
+
+
+def _get_site(base_url: str, rel: str, stamp: int, waits: tuple | None = None) -> bytes:
+    """從已部署的網站下載一個檔案；503 / 連線中斷 / 內容被截斷時退避重試，404 直接拋出"""
+    last: Exception | None = None
+    for w in waits or RESTORE_WAITS:
+        if w:
+            time.sleep(w)
+        try:
+            # ?cb= 讓 GitHub Pages 的 CDN 快取（約 10 分鐘）失效，確保拿到同一版的檔案
+            req = urllib.request.Request(f"{base_url.rstrip('/')}/data/{rel}?cb={stamp}",
+                                         headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                raw = resp.read()
             json.loads(raw)                                  # 確認是完整的 JSON，不是被截斷的檔案
-            (out / rel).parent.mkdir(parents=True, exist_ok=True)
-            (out / rel).write_bytes(raw)
-        return meta
-    except Exception as e:  # noqa: BLE001
-        log(f"無法取回網站上的上一份資料（{str(e)[:120]}）→ 從頭抓取")
-        return None
+            return raw
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise SiteMissing(rel) from None
+            last = e
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, ValueError) as e:
+            last = e
+    raise RuntimeError(f"{rel}：{last}")
+
+
+def _valid_meta(meta: Any) -> bool:
+    return isinstance(meta, dict) and meta.get("schema") == 1 and isinstance(meta.get("bytes"), dict)
+
+
+def restore_previous(base_url: str | None, out: Path, fallback: Path | None = None,
+                     waits: tuple | None = None) -> tuple[dict | None, str]:
+    """
+    取回上一份完整資料到 out → (meta, 來源)。來源：
+      web      已部署的網站（每個檔案最多重試 4 次）
+      cache    網站取不到時，改用上次成功執行存的 GitHub Actions 快取（--fallback-dir）
+      missing  網站上沒有資料（從沒部署過）→ 呼叫端可以從頭抓
+      stale    網站資料已超過 STALE_FRESH 沒更新、而且取不完整 → 呼叫端可以從頭抓（避免永遠卡住不更新）
+      failed   兩個來源都取不到 → 呼叫端不要從頭抓（會清掉逐週 / 逐日累積的歷史、多花約 560 次 FinMind）
+    清單上的某個檔案 404（不存在）不算失敗：略過那個檔案（個股資料下次會補抓），其他照常取回。
+    """
+    reason = "未提供網址"
+    site_meta = None
+    if base_url:
+        stamp = int(time.time())
+        try:
+            meta = json.loads(_get_site(base_url, "meta.json", stamp, waits))
+            if not _valid_meta(meta):
+                raise RuntimeError("meta.json 格式不符")
+            site_meta = meta
+            for rel in sorted(set(meta["bytes"]) | {"datasets.json"}):
+                try:
+                    raw = _get_site(base_url, rel, stamp, waits)
+                except SiteMissing:
+                    log(f"網站上沒有 {rel}（清單有列）→ 略過")
+                    meta["bytes"].pop(rel, None)
+                    continue
+                (out / rel).parent.mkdir(parents=True, exist_ok=True)
+                (out / rel).write_bytes(raw)
+            return meta, "web"
+        except SiteMissing as e:
+            reason = f"網站上沒有 {e}"
+            if str(e) == "meta.json" and not (fallback and (fallback / "meta.json").exists()):
+                log(f"{reason}（還沒部署過）→ 從頭抓取")
+                return None, "missing"
+        except Exception as e:  # noqa: BLE001
+            reason = str(e)[:160]
+        log(f"無法取回網站上的上一份資料（{reason}）")
+        for f in out.iterdir():                              # 清掉下載到一半的檔案
+            shutil.rmtree(f) if f.is_dir() else f.unlink()
+    if fallback and (fallback / "meta.json").exists():
+        try:
+            meta = json.loads((fallback / "meta.json").read_text("utf-8"))
+            if not _valid_meta(meta):
+                raise RuntimeError("meta.json 格式不符")
+            for rel in set(meta["bytes"]) | {"datasets.json"}:
+                src = fallback / rel
+                raw = src.read_bytes()
+                json.loads(raw)
+                (out / rel).parent.mkdir(parents=True, exist_ok=True)
+                (out / rel).write_bytes(raw)
+            log(f"改用 Actions 快取裡的上一份資料（{meta.get('macroAt') or meta.get('generatedAt')}）")
+            return meta, "cache"
+        except Exception as e:  # noqa: BLE001
+            log(f"快取也無法使用（{str(e)[:120]}）")
+            for f in out.iterdir():
+                shutil.rmtree(f) if f.is_dir() else f.unlink()
+    last = _last_update(site_meta) if site_meta else None
+    if last and now_tpe() - last > STALE_FRESH:
+        log(f"網站資料停在 {last:%m/%d %H:%M}（超過 {STALE_FRESH.days} 天）→ 允許從頭抓")
+        return None, "stale"
+    return None, "failed"
+
+
+STALE_FRESH = dt.timedelta(days=1)
+
+
+def gh_output(**kv: str) -> None:
+    """寫 GitHub Actions 步驟輸出（本機執行時忽略）"""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            for k, v in kv.items():
+                f.write(f"{k}={v}\n")
+
+
+SKIP_RECENT = dt.timedelta(minutes=10)          # 重複觸發：10 分鐘內剛更新過就不再跑
+WEEKEND_FROM = dt.time(6, 30)                   # 週六這個時間後美股（週五）已收盤、資料都已定案
+
+
+def _last_update(meta: dict) -> dt.datetime | None:
+    ts = [dt.datetime.fromisoformat(t) for t in (meta.get("generatedAt"), meta.get("macroAt")) if t]
+    return max(ts) if ts else None
+
+
+def plan_mode(mode: str, now: dt.datetime, meta: dict | None) -> tuple[str, str]:
+    """
+    排程（smart）在安裝套件前先決定要做什麼 → (模式, 原因)。模式多了 skip：這次什麼都不做、也不部署。
+      - 10 分鐘內剛更新過（多個外部排程同時觸發、或重複的排程）→ skip
+      - 週末：週六 06:30 到週一 08:00 台股、美股都休市；週六 06:30 後已更新過一次 → skip
+    手動指定模式或 push 一律照做。取不到上一份資料時交給抓取步驟（它會改用快取或不部署）。
+    """
+    if mode != "smart":
+        return mode, "指定模式"
+    if not meta:
+        return "smart", "取不到網站上的 meta.json，交給抓取步驟處理"
+    decided = decide_mode(now, meta)
+    last = _last_update(meta)
+    if decided != "full" and last and now - last < SKIP_RECENT:
+        return "skip", f"{last:%H:%M} 剛更新過（10 分鐘內），這次不重複執行"
+    wd = now.weekday()
+    sat = (now - dt.timedelta(days=(wd - 5) % 7)).date()            # 這個週末的週六
+    weekend_start = dt.datetime.combine(sat, WEEKEND_FROM, tzinfo=TPE)
+    weekend_end = dt.datetime.combine(sat + dt.timedelta(days=2), dt.time(8, 0), tzinfo=TPE)
+    if weekend_start <= now < weekend_end and decided != "full" and last and last >= weekend_start:
+        return "skip", f"週末休市，{last:%m/%d %H:%M} 已更新過美股週五收盤"
+    return decided, f"smart → {decided}（上次完整更新 {meta.get('fullAt')}）"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -2038,8 +2390,31 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--macro-only", action="store_true", help="同 --mode macro")
     ap.add_argument("--base-url", help="已部署網站的網址，例如 https://<帳號>.github.io/<repo>/。"
                                        "full 模式也建議提供：額度用完時，沒抓到的個股沿用網站上的版本")
+    ap.add_argument("--fallback-dir", help="網站取不到時改用的上一份資料（GitHub Actions 快取）")
+    ap.add_argument("--allow-fresh", action="store_true",
+                    help="網站與快取都取不到時仍然從頭抓（會清掉累積的歷史）；預設改為不部署")
+    ap.add_argument("--plan", action="store_true",
+                    help="只決定這次要做什麼（smart 模式可能是 skip），寫到 GitHub Actions 步驟輸出後結束")
     args = ap.parse_args(argv)
     mode = "macro" if args.macro_only else args.mode
+
+    if args.plan:
+        meta = None
+        if args.base_url:
+            try:
+                meta = json.loads(_get_site(args.base_url, "meta.json", int(time.time())))
+            except Exception as e:  # noqa: BLE001
+                log(f"plan：取不到 meta.json（{str(e)[:100]}）")
+        now = clock(dt.date.fromisoformat(args.today)) if args.today else now_tpe()
+        try:
+            planned, why = plan_mode(mode, now, meta)
+        except Exception as e:  # noqa: BLE001 — 判斷失敗就照原本的方式跑，不要讓整次執行失敗
+            planned, why = mode, f"判斷失敗（{str(e)[:80]}），照原模式執行"
+        log(f"plan: {planned}（{why}）")
+        if planned == "skip":
+            print(f"::notice title=略過這次更新::{why}")
+        gh_output(mode=planned, reason=why)
+        return 0
 
     token = os.environ.get("FINMIND_TOKEN", "").strip() or None
     tx = FixtureTransport(Path(args.fixtures)) if args.fixtures else HttpTransport(token)
@@ -2052,8 +2427,16 @@ def main(argv: list[str] | None = None) -> int:
     watchlist = load_watchlist(Path(args.watchlist))
     us_watchlist = us_data.load_us_watchlist(Path(args.us_watchlist))
     spec = load_spec()
-    prev = restore_previous(args.base_url, out) if args.base_url else None
+    fallback = Path(args.fallback_dir) if args.fallback_dir else None
+    prev, src = restore_previous(args.base_url, out, fallback) if (args.base_url or fallback) else (None, "missing")
     if prev is None:
+        if src == "failed" and not args.allow_fresh:
+            # 從頭抓會清掉千張大戶、注意股、期貨未平倉等累積的歷史，還會多花約 560 次 FinMind →
+            # 這次不部署，線上版本照舊，等下一次排程再試
+            log("網站與快取都取不到上一份資料 → 這次不更新、不部署（保留線上版本）")
+            print("::warning title=這次沒有更新::網站與快取都取不到上一份資料，保留線上版本，下一次排程會再試")
+            gh_output(skip="true")
+            return 0
         shutil.rmtree(out)                                   # 清掉可能下載到一半的檔案
         out.mkdir(parents=True)
         mode = "full"
@@ -2109,7 +2492,8 @@ def main(argv: list[str] | None = None) -> int:
         macro = fetch_macro(tx, report, today, use_finmind=not quota_hit)
     except QuotaExceeded:
         quota_hit, macro = True, []
-    macro = sort_macro(macro + fetch_credit(tx, report, out) + fetch_derivs(tx, report, out))
+    macro = sort_macro(keep_prev_cards(macro + fetch_credit(tx, report, out)
+                                       + fetch_derivs(tx, report, out, use_finmind=not quota_hit), out))
     sizes.update(write_macro(out, macro, fetch_bench(tx, report, read_bench(out), today, use_finmind=not quota_hit)))
     sizes.update(update_alerts(tx, report, out, today))         # 注意 / 處置股
 
@@ -2158,7 +2542,9 @@ def main(argv: list[str] | None = None) -> int:
     sizes.update(update_holders(tx, report, out, today, watchlist))
     # 借券賣出餘額：追蹤清單逐日累積、全市場最新一天併入選股表
     sizes.update(update_sbl(tx, report, out, today, watchlist))
-    sizes["screen.json"] = write_json(out / "screen.json", add_sbl_cols(add_holder_cols(screen, out), out))
+    sizes.update(update_companies(tx, report, out, today, force=mode == "full"))
+    sizes["screen.json"] = write_json(out / "screen.json",
+                                      add_company_cols(add_sbl_cols(add_holder_cols(screen, out), out), out))
 
     # 美股：股價每次更新，SEC 財報只在 full 時重抓
     sizes.update(us_data.fetch_us(tx, report, out, us_watchlist, mode == "full", write_json,
@@ -2210,12 +2596,15 @@ def run_macro_only(tx, out: Path, prev: dict, today: dt.date, token: str | None,
     順便補抓清單上還沒有資料的個股（上次額度用完時沒抓到的）。
     """
     report = SourceReport()
+    quota_hit = False
     try:
         macro = fetch_macro(tx, report, today, use_finmind=True)
     except QuotaExceeded:
+        quota_hit = True
         macro = [i for i in json.loads((out / "macro.json").read_text("utf-8"))["items"]
                  if i.get("key") not in ("keep", "margin", *DERIV_KEYS)]       # 額度用完：保留舊總經
-    macro = sort_macro(macro + fetch_credit(tx, report, out) + fetch_derivs(tx, report, out))
+    macro = sort_macro(keep_prev_cards(macro + fetch_credit(tx, report, out)
+                                       + fetch_derivs(tx, report, out, use_finmind=not quota_hit), out))
     missing = [c for c in watchlist if not (out / "stock" / f"{c}.json").exists()]
     fetched, quota = fetch_details(tx, missing, spec, today, out) if missing else (0, False)
     slow = 0
@@ -2237,8 +2626,8 @@ def run_macro_only(tx, out: Path, prev: dict, today: dt.date, token: str | None,
     new_sbl = (_read_json(out / "sbl.json") or {}).get("asOf") != lent
     sizes.update(update_alerts(tx, report, out, today))
     if (new_holders or new_sbl) and (out / "screen.json").exists():
-        sizes["screen.json"] = write_json(out / "screen.json",
-                                          add_sbl_cols(add_holder_cols(_read_json(out / "screen.json"), out), out))
+        sizes["screen.json"] = write_json(out / "screen.json", add_company_cols(
+            add_sbl_cols(add_holder_cols(_read_json(out / "screen.json"), out), out), out))
     files = stock_files(out, watchlist)
     sizes.update(files)
     # 美股收盤在台北凌晨（冬令 05:00、夏令 04:00）→ 夜間也更新美股股價
