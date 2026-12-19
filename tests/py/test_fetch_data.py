@@ -1304,6 +1304,18 @@ class RunHealth(unittest.TestCase):
             again = fd.fetch_derivs(Tx(), fd.SourceReport(), out, use_finmind=False)
             self.assertIn("fut_oi", [i["key"] for i in again])
 
+    def test_taifex_asks_for_json_only(self):
+        """期交所 OpenAPI 依 Accept 決定格式：預設的 Accept 會拿到 CSV"""
+        tx = fd.HttpTransport(None)
+        seen = {}
+
+        def fake_get(url, headers=None, **k):
+            seen.update(headers or {})
+            return b"[]"
+        tx._get = fake_get
+        tx.get_json(fd.TAIFEX_PCR, kind="json")
+        self.assertEqual(seen.get("Accept"), "application/json")
+
     def test_non_json_error_shows_response_head(self):
         with self.assertRaises(RuntimeError) as cm:
             fd._loads("<html><body>Access Denied</body></html>", "https://openapi.taifex.com.tw/v1/PutCallRatio?x=1")

@@ -234,6 +234,10 @@ class HttpTransport:
         elif kind == "sec":
             self._sec_wait()
             headers["User-Agent"] = SEC_USER_AGENT
+        elif kind == "json":
+            # 期交所 OpenAPI 依 Accept 決定格式：預設的「json,text/csv,*/*」在 GitHub 機房會拿到 CSV
+            # （2026-12-10 起每次「回應不是 JSON」，錯誤訊息顯示開頭是「日期,商品名稱,身份別…」）→ 只要 JSON
+            headers["Accept"] = "application/json"
         elif kind == "twse_www":
             # 證交所 www 站限流：同一時間只允許一個請求，且與上次間隔 TWSE_GAP_SEC
             with self._twse_lock:
@@ -1700,8 +1704,8 @@ def pcr_from_finmind(tx, day: str) -> tuple[float, float] | None:
 
 def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) -> list[dict]:
     """
-    期交所 OpenAPI 優先；失敗時改用 FinMind（2026-12-10 起期交所 OpenAPI 在 GitHub 機房一律回非 JSON，
-    台灣網路正常 → 疑似擋海外 / 雲端 IP）。外資台指期歷史不足時一次用 FinMind 補約一年。
+    期交所 OpenAPI 優先（Accept 只給 JSON，否則會拿到 CSV）；失敗時改用 FinMind。
+    外資台指期歷史不足時一次用 FinMind 補約一年。
     """
     old = ((_read_json(out / "macro_hist.json") or {}).get("items") or {})
     items = []
@@ -1723,7 +1727,7 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
     # ── 外資台指期淨未平倉 ──
     pts: dict[str, dict] = {}
     src = "期交所"
-    res = report.run("taifex_fut_inst", lambda: parse_fut_inst(tx.get_json(TAIFEX_FUT_INST)), count=lambda r: len(r[1]))
+    res = report.run("taifex_fut_inst", lambda: parse_fut_inst(tx.get_json(TAIFEX_FUT_INST, kind="json")), count=lambda r: len(r[1]))
     if res:
         pts[res[0]] = res[1]
     oh = old.get("fut_oi") or {}
@@ -1761,7 +1765,7 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
 
     # ── 臺指選擇權 Put/Call 比 ──
     def pcr():
-        rows = tx.get_json(TAIFEX_PCR)
+        rows = tx.get_json(TAIFEX_PCR, kind="json")
         rows = [r for r in rows if isinstance(r, dict) and _ymd(r.get("Date"))] if isinstance(rows, list) else []
         if not rows:
             raise RuntimeError("沒有 Put/Call 比資料")
