@@ -4,6 +4,7 @@ fetch_data.py 單元測試（只用標準函式庫 unittest，不需安裝套件
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import functools
 import http.server
@@ -721,8 +722,10 @@ class MacroOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fd, "RESTORE_WAITS", (0, 0)):
             out = Path(d) / "data"
             gho = Path(d) / "gh_out"
-            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(gho)}):
+            buf = io.StringIO()       # 不要讓 ::warning:: 變成部署流程上的真的註記
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(gho)}), contextlib.redirect_stdout(buf):
                 self.assertEqual(self.run_macro("http://127.0.0.1:9/", out), 0)
+            self.assertIn("::warning title=這次沒有更新::", buf.getvalue())
             self.assertFalse((out / "meta.json").exists())
             self.assertIn("skip=true", gho.read_text())
             out2 = Path(d) / "data2"
