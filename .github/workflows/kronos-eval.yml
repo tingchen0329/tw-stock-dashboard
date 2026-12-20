@@ -1,0 +1,185 @@
+# ─────────────────────────────────────────────────────────────────────
+# Kronos 第一階段：回溯驗證（只產生成績單，網站不顯示任何預測）
+#
+# Kronos（https://github.com/shiyu-coder/Kronos，MIT 授權）是開源的 K 線基礎模型。
+# 這個流程在追蹤清單上回測它：每 21 個交易日取一個過去的時間點，只給模型那天以前的 400 日還原 K 線，
+# 模擬未來 20 個交易日，再和真正的走勢、以及「一律看漲」「20 日動能」「過去波動」等簡單基準比較。
+#
+# 執行：Actions → Kronos 驗證 → Run workflow（預設 mini + small、12 個時間點，約 30–60 分鐘）
+#   - 不需要任何金鑰：模型權重從 Hugging Face 公開下載，股價從已部署的網站取回（不花 FinMind 額度）
+#   - 公開 repo 的 GitHub Actions 免費；工作平行跑，最多同時 20 個
+#   - 完成後：執行頁面的 Summary 有成績表；publish 勾選時會觸發一次網站更新（macro 模式），
+#     網站「Kronos 驗證」頁顯示成績單。逐筆明細在 Artifacts 的 kronos-eval（保留 90 天）
+# ─────────────────────────────────────────────────────────────────────
+name: Kronos 驗證
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "模型（逗號分隔）：mini（4.1M 參數）、small（24.7M）、base（102.3M，每個時間點約 1.5 小時）"
+        default: "mini,small"
+      anchors:
+        description: "回溯幾個時間點（每 21 個交易日一個；12 ≈ 一年，資料約 3 年時最多約 16）"
+        default: "12"
+      paths:
+        description: "每檔每個時間點模擬幾條路徑（越多越準、越慢）"
+        default: "8"
+      publish:
+        description: "完成後放上網站成績單"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write          # 完成後觸發 deploy.yml，把成績單放上網站
+
+concurrency:
+  group: kronos-eval
+  cancel-in-progress: false
+
+env:
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      # 與網頁相同的還原 K 線（除權息、減資、分割已還原）
+      - name: 取回網站資料、匯出還原 K 線
+        run: |
+          SITE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          python3 scripts/kronos_eval.py restore --site-url "$SITE_URL" --out site
+          mkdir -p kronos-in
+          node scripts/export_kline.mjs site kronos-in/kline.json
+
+      - name: 決定時間點與分工
+        id: plan
+        env:
+          MODELS: ${{ inputs.models }}
+          ANCHORS: ${{ inputs.anchors }}
+          PATHS: ${{ inputs.paths }}
+        run: python3 scripts/kronos_eval.py plan --kline kronos-in/kline.json --models "$MODELS" --anchors "$ANCHORS" --paths "$PATHS" --out kronos-in/plan.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kronos-input
+          path: kronos-in/
+          retention-days: 7
+
+  eval:
+    needs: prepare
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Kronos 原始碼固定在驗證過的版本（scripts/kronos_eval.py 的 KRONOS_COMMIT）
+      - uses: actions/checkout@v7
+        with:
+          repository: shiyu-coder/Kronos
+          ref: 67b630e67f6a18c9e9be918d9b4337c960db1e9a
+          path: .kronos-src
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/kronos-requirements.txt
+
+      - name: 安裝 PyTorch（CPU 版）與 Kronos 需要的套件
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -r scripts/kronos-requirements.txt
+          python -c "import torch; print('torch', torch.__version__, 'threads', torch.get_num_threads())"
+
+      - name: 模型權重快取
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface/hub
+          key: kronos-hf-${{ matrix.model }}-v1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: kronos-input
+          path: kronos-in
+
+      - name: 跑模型
+        env:
+          MODEL: ${{ matrix.model }}
+          ANCHORS: ${{ matrix.anchors }}
+          NAME: ${{ matrix.name }}
+        run: |
+          python scripts/kronos_eval.py predict --kline kronos-in/kline.json --plan kronos-in/plan.json \
+            --model "$MODEL" --anchors "$ANCHORS" --kronos-dir .kronos-src --out "parts/$NAME.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kronos-part-${{ matrix.name }}
+          path: parts/
+          retention-days: 7
+
+  merge:
+    needs: [prepare, eval]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: kronos-input
+          path: kronos-in
+
+      - uses: actions/download-artifact@v8
+        continue-on-error: true          # 全部工作都失敗時沒有任何結果 → 下一步會失敗並說明
+        with:
+          pattern: kronos-part-*
+          path: parts
+          merge-multiple: true
+
+      - name: 合併、算成績
+        run: |
+          shopt -s nullglob
+          files=(parts/*.json)
+          python3 scripts/kronos_eval.py merge "${files[@]}" --plan kronos-in/plan.json --kline kronos-in/kline.json --out kronos-out
+          cat kronos-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kronos-eval
+          path: kronos-out/
+          retention-days: 90
+
+      # 網站更新（deploy.yml）會從這個快取取回成績單（kronos_eval.py attach）
+      - name: 準備放上網站
+        if: inputs.publish
+        run: mkdir -p .kronos && cp kronos-out/kronos_eval.json .kronos/
+
+      - uses: actions/cache/save@v6
+        if: inputs.publish
+        with:
+          path: .kronos
+          key: kronos-eval-${{ github.run_id }}
+
+      - name: 更新網站
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=macro

@@ -330,6 +330,7 @@ repo → **Settings** → **Secrets and variables** → **Actions** → **Secret
 | 美股頁 **美股總覽｜美股選股** | 美股追蹤清單總覽；S&P 500 選股（成長型 / 殖利率型）。上方提示美股開休市與台北時間的開收盤時刻（含美國假日、提早收盤、夏令時間） |
 | 追蹤列 **總覽** | 首頁：追蹤清單每檔一列，點標題排序、可篩選個股 / ETF，點一列開啟個股 |
 | 追蹤列 **選股** | 全市場選股：成長型 / 殖利率型兩組條件，門檻可自行調整；下方「條件回測」用同一組門檻在追蹤清單上回測 |
+| 追蹤列 **Kronos 驗證** | Kronos 預測模型在追蹤清單上的回溯驗證成績單（實驗性；在 Actions 手動執行「Kronos 驗證」後才出現，見 [docs/KRONOS.md](docs/KRONOS.md)） |
 | 搜尋框 | 輸入代號或名稱（2330、台積、２３３０都可以），按 `/` 快速跳到搜尋框 |
 | 個股頁 **產生 AI 報告** | Gemini（失敗改用 Claude）產生的報告，顯示在個股頁最下方 |
 | 個股頁 **產生分析指令** | 自動複製精簡版提示詞，可貼到 Claude、ChatGPT、Gemini 網頁版 |
@@ -419,6 +420,7 @@ repo → **Settings** → **Secrets and variables** → **Actions** → **Secret
 | *選用* Claude API | 預付 | 最低儲值約 US$5 | 依用量扣除預付額度（Sonnet 每份約 US$0.06）；`AI_ORDER=claude,gemini` 可設為優先 |
 | Vercel | Hobby（免費） | NT$0 | 保管 AI 金鑰的代理 |
 | cron-job.org | Free | NT$0 | 外部排程，準時觸發更新（[設定](docs/SCHEDULER.md)） |
+| Kronos 驗證 | 公開 repo 的 Actions + Hugging Face 公開權重 | NT$0 | 手動執行，每次約 30–60 分鐘（多個工作平行） |
 | *選用* 自訂網域 | 網域商 | 約 NT$400–1,000/年 | 例如 stock.你的網域.tw |
 
 FinMind 價格取自 https://finmind.github.io/Pricing/ （2026-10）。分析框架中「千張大戶、借券、景氣燈號」
@@ -449,6 +451,7 @@ FinMind 價格取自 https://finmind.github.io/Pricing/ （2026-10）。分析�
 | 籌碼 | 法人 5 / 20 日、外資連續買賣、外資持股比例、融資券、券資比；借券賣出餘額（日 / 5 日 / 20 日增減、餘額 ÷ 20 日均量）；千張大戶持股、400 張以上大戶、10 張以下散戶、股東人數、籌碼集中度（每週） | FinMind、證交所、櫃買、集保結算所 |
 | 總經 | 加權、櫃買、台指期夜盤、外資台指期淨未平倉、臺指選擇權 P/C 比、全市場擔保維持率、上市融資餘額、道瓊、那斯達克、S&P 500、費半、VIX、美元/台幣、美元指數、美債 10 年、黃金、Fed 利率 | Yahoo、FinMind、期交所（行情、OpenAPI）、證交所臺股儀表板 |
 | 開休市 | 休市、盤前、盤中提示與資料日期；颱風等臨時休市由資料自動判斷 | 證交所休市日 OpenAPI |
+| Kronos 驗證 | 開源 K 線模型 Kronos（mini / small）的回溯驗證：方向命中率、排序能力 RankIC、模擬區間涵蓋率、波動度，與簡單基準比較並自動判讀；只顯示成績單、不顯示預測（[說明](docs/KRONOS.md)） | 網站上的還原 K 線、Hugging Face 公開權重 |
 | 輸出 | 分析指令（精簡版，可貼到 Claude / ChatGPT / Gemini）、CSV、Excel（5 個工作表） | — |
 
 ## FinMind Skill 與 AI 分析
@@ -503,6 +506,7 @@ assets/
   js/overview.js              追蹤清單總覽表
   js/screen.js                全市場選股
   js/ai.js                    Gemini AI 分析區塊
+  js/kronos.js                Kronos 驗證成績單
   js/export.js                CSV / XLSX
   js/format.js                數字與日期格式
 config/watchlist.csv          追蹤清單（Yahoo 自選股 CSV）
@@ -512,9 +516,11 @@ scripts/fetch_data.py         資料管線（GitHub Actions 執行）
 scripts/us_data.py            美股資料（Yahoo + SEC EDGAR）
 scripts/build_overview.mjs    總覽表資料（Actions 執行，與網頁同一套計算）
 scripts/summarize.mjs         終端機版個股摘要
+scripts/export_kline.mjs      還原日 K 匯出（Kronos 驗證的輸入）
+scripts/kronos_eval.py        Kronos 回溯驗證（GitHub Actions 手動執行）
 scripts/preview.sh            本機預覽
 tests/                        py / js / e2e / bench / fixtures（合成資料產生器）
-.github/workflows/            deploy.yml（排程 + 部署）、ci.yml（PR 測試）
+.github/workflows/            deploy.yml（排程 + 部署）、ci.yml（PR 測試）、kronos-eval.yml（Kronos 驗證，手動）
 .claude/                      FinMind skill、tw-stock-report skill
 docs/                         SETUP、PERFORMANCE、截圖
 ```
@@ -530,5 +536,7 @@ docs/                         SETUP、PERFORMANCE、截圖
 - 公開 repo 60 天沒有 commit，GitHub 會停用排程（見 SETUP 疑難排解）
 - 千張大戶：集保每週只公布最新一週，本站從開始抓取的那週起自己累積，滿 3 週才有趨勢圖（散戶比例自 v7.2 起累積）；擔保維持率資料自 2026-08-03 起
 - 條件回測的股票池是「現在的」追蹤清單（倖存者 / 選擇偏差，報酬通常高估），期間約 2 年；看「策略 vs 清單等權」與「策略贏過幾 % 的隨機選股」比看絕對報酬有意義。反覆調門檻直到回測好看，本身就是過度擬合
+
+- Kronos 驗證只有約 12 個時間點（約一年），樣本小；判讀門檻刻意保守。Kronos 原始碼與模型權重為 MIT 授權（shiyu-coder/Kronos、NeoQuasar/Kronos-*）
 
 僅供個人研究參考，非投資建議。資料來源：臺灣證券交易所、證券櫃檯買賣中心、FinMind、Yahoo Finance。

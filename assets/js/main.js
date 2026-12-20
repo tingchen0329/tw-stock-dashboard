@@ -11,7 +11,7 @@
  *       c. 使用者若在途中改查別檔，前一個請求以 AbortController 取消 → 不會出現「資料錯置」
  */
 
-import { loadBootstrap, loadStock, loadScreen, loadUsOverview, loadUsStock, loadUsScreen, loadAiConfig, loadMacroHist, loadHolders, loadSbl, loadBacktest } from './data.js';
+import { loadBootstrap, loadStock, loadScreen, loadUsOverview, loadUsStock, loadUsScreen, loadAiConfig, loadMacroHist, loadHolders, loadSbl, loadBacktest, loadKronos } from './data.js';
 import { buildIndex, search, resolveExact, highlightParts, marketLabel } from './search.js';
 import { summarize, marketRow, usMarketRow, peerStats, insiderStats, alertFor } from './analytics.js';
 import { checkStock, screenIndex } from './checks.js';
@@ -20,6 +20,7 @@ import { buildPrompt } from './prompt.js';
 import { marketStatus, marketNotice, usMarketStatus, usMarketNotice } from './market.js';
 import { renderOverview } from './overview.js';
 import { renderScreen } from './screen.js';
+import { renderKronos } from './kronos.js';
 import { renderAiPanel, triggerAi } from './ai.js';
 import { toCSV, toXLSX, download } from './export.js';
 import * as F from './format.js';
@@ -332,6 +333,31 @@ async function showScreen() {
   cur.cleanup = renderScreen($('stock'), data, { watchlist: boot.meta.watchlist, onPick: pick, backtest });
 }
 
+/** Kronos 回溯驗證成績單（kronos-eval.yml 手動執行後才有） */
+async function showKronos() {
+  const { boot } = state;
+  if (!boot?.meta) return;
+  state.current?.ctrl.abort();
+  state.current?.cleanup?.();
+  const cur = { code: 'kronos', ctrl: new AbortController(), cleanup: null, summary: null };
+  state.current = cur;
+  markCurrentChip('kronos');
+  document.title = 'Kronos 回溯驗證｜台股研究台';
+  markMarket(false);
+  $('stock').replaceChildren(h('p', { class: 'note' }, '載入驗證結果中…'));
+  let data = null;
+  if (boot.meta.kronos) {
+    try { data = await loadKronos(boot.meta.kronos.generatedAt); } catch { /* 顯示「還沒有驗證結果」 */ }
+  }
+  if (state.current !== cur) return;
+  const draw = (market) => {
+    cur.cleanup?.();
+    state.kronosMarket = market;
+    cur.cleanup = renderKronos($('stock'), data, { market, onMarket: draw });
+  };
+  draw(state.kronosMarket || 'tw');
+}
+
 /* ───────── 美股 ───────── */
 
 const usPick = (sym) => { location.hash = `us/${sym}`; };
@@ -487,6 +513,7 @@ const route = () => {
   else if (c.startsWith('us/')) showUsStock(c.slice(3).toUpperCase());
   else if (c === 'overview') showOverview();
   else if (c === 'screen') showScreen();
+  else if (c === 'kronos') showKronos();
   else if (c) showStock(c);
 };
 
@@ -615,12 +642,16 @@ async function boot() {
     return { code, name: state.byCode.get(code)?.name ?? '', price: q?.value ?? m?.close, changePct: q?.changePct ?? pctFromMkt };
   });
   renderWatchlist($('watchlist'), wl, pick);
-  $('watchlist').firstChild.after(h('button', {
+  $('watchlist').firstChild.after(...[h('button', {
     class: 'chip ov-chip', type: 'button', dataset: { code: 'overview' }, on: { click: () => pick('overview') },
   }, h('span', { class: 't' }, '總覽'), h('span', { class: 'v' }, `${wl.length} 檔`)),
   h('button', {
     class: 'chip ov-chip', type: 'button', dataset: { code: 'screen' }, on: { click: () => pick('screen') },
-  }, h('span', { class: 't' }, '選股'), h('span', { class: 'v' }, '全市場')));
+  }, h('span', { class: 't' }, '選股'), h('span', { class: 'v' }, '全市場')),
+  b.meta.kronos ? h('button', {
+    class: 'chip ov-chip', type: 'button', dataset: { code: 'kronos' }, title: 'Kronos 預測模型的回溯驗證成績單（實驗性）',
+    on: { click: () => pick('kronos') },
+  }, h('span', { class: 't' }, 'Kronos'), h('span', { class: 'v' }, '驗證')) : null].filter(Boolean));
   renderMacro($('macro'), b.macro?.items, openMacro);
 
   window.addEventListener('hashchange', route);

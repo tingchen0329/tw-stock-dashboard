@@ -76,11 +76,21 @@ jobs:
       - name: Restore last data (fallback)
         if: steps.plan.outputs.mode != 'skip'
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .data-cache
           key: site-data-${{ github.run_id }}
           restore-keys: site-data-
+
+      # Kronos 驗證成績單（kronos-eval.yml 手動執行後存的快取）：比網站上的新才換上
+      - name: Restore Kronos validation report
+        if: steps.plan.outputs.mode != 'skip'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .kronos
+          key: kronos-eval-${{ github.run_id }}
+          restore-keys: kronos-eval-
 
       - name: Unit tests
         if: steps.plan.outputs.mode != 'skip'
@@ -120,12 +130,18 @@ jobs:
         if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
         run: node scripts/build_overview.mjs _site/data
 
+      # 成績單登記在 meta.json，下次執行 restore 時會一起取回（不必每次重跑驗證）
+      - name: Attach Kronos validation report
+        if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
+        continue-on-error: true
+        run: python3 scripts/kronos_eval.py attach --src .kronos --out _site/data
+
       - name: Save data for next run (fallback)
         if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
         continue-on-error: true
         run: rm -rf .data-cache && cp -r _site/data .data-cache
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: steps.plan.outputs.mode != 'skip' && steps.fetch.outputs.skip != 'true'
         continue-on-error: true
         with:

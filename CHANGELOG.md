@@ -2,6 +2,21 @@
 
 格式：[語意化版本](https://semver.org/lang/zh-TW/)。每個版本都有 git tag，可用 `git checkout v5.1.0` 回到舊版。
 
+## v7.5.0 — 2026-12-21
+
+**Kronos 第一階段：回溯驗證**（[Kronos](https://github.com/shiyu-coder/Kronos)：開源 K 線基礎模型，MIT 授權）
+- 新的手動流程 `.github/workflows/kronos-eval.yml`（Actions → Kronos 驗證 → Run workflow）：
+  每 21 個交易日取一個過去的時間點（預設 12 個 ≈ 一年），只給模型那天以前的 400 日還原 K 線，
+  模擬未來 20 個交易日 × 8 條路徑，再和實際走勢、簡單基準比較。不需要任何金鑰、不花 FinMind 額度；
+  模型（mini、small，可選 base）分成多個工作平行跑，約 30–60 分鐘
+- 成績：20 / 5 日方向命中率（vs 一律看漲、20 日動能）、排序能力 RankIC（vs 20 日動能）、前 20% − 後 20% 報酬差、
+  實際落在模擬路徑範圍內的比例（8 條路徑理想 78%）、波動度預測（vs 過去 60 日波動）；自動判讀是否值得進入第二階段
+- 網站新增「Kronos 驗證」成績單頁（`#kronos`，追蹤列的 Kronos 按鈕；驗證跑過才出現）。**網站不顯示任何 Kronos 預測**
+- 輸入 K 線用與網頁相同的還原股價（`scripts/export_kline.mjs`）；台股模擬收盤限制每日 ±10%
+- Kronos 原始碼與 small 權重固定版本、固定亂數種子 → 結果可重現；逐筆明細在執行頁的 Artifacts（kronos-eval，保留 90 天）
+- 成績單登記在 meta.json，網站每次更新都會保留（`kronos_eval.py attach`）；合成 / 隨機權重的測試結果不會放上正式網站
+- actions/cache 升到 v6（Node 24）
+
 ## v7.4.0 — 2026-12-20
 
 依 2026-11-20～12-19 的 569 次執行紀錄修正：

@@ -1,0 +1,9 @@
+# Kronos 驗證（.github/workflows/kronos-eval.yml）用的套件，版本取自 Kronos 官方 requirements.txt
+# torch 另外從 PyTorch 的 CPU 專用來源安裝（不含 CUDA，小很多）：
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+numpy==2.0.2
+pandas==2.2.2
+einops==0.8.1
+huggingface_hub==0.33.1
+safetensors==0.6.2
+tqdm==4.67.1

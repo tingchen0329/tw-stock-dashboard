@@ -48,6 +48,12 @@ def build_site(tmp: Path) -> tuple[Path, Path]:
                     "--us-watchlist", ROOT / "tests/fixtures/us_watchlist.csv"],
                    check=True, capture_output=True, env=env)
     subprocess.run(["node", ROOT / "scripts/build_overview.mjs", site / "data"], check=True, capture_output=True)
+    # Kronos 成績單（合成結果：隨機漫步，不需要 torch）
+    subprocess.run(["node", ROOT / "scripts/export_kline.mjs", site / "data", tmp / "kline.json"], check=True, capture_output=True)
+    subprocess.run([sys.executable, ROOT / "scripts/kronos_eval.py", "demo", "--kline", tmp / "kline.json",
+                    "--out", tmp / "kronos"], check=True, capture_output=True)
+    subprocess.run([sys.executable, ROOT / "scripts/kronos_eval.py", "attach", "--src", tmp / "kronos",
+                    "--out", site / "data", "--allow-test"], check=True, capture_output=True)
     return site, fx
 
 
@@ -484,6 +490,30 @@ class Dashboard(unittest.TestCase):
         self.page.locator("#watchlist").wait_for(state="visible")
         self.assertFalse(self.page.locator("#banners .us-notice").is_visible())
         self.assertIn("2330", self.page.locator("#search").get_attribute("placeholder"))
+        self.assertEqual(self.errors, [])
+
+    def test_kronos_report(self):
+        self.page.goto(self.base + "#overview")
+        self.page.locator('#watchlist .chip[data-code="kronos"]').click()
+        k = self.page.locator(".kronos")
+        k.locator(".kr-cards").wait_for()
+        self.assertEqual(self.page.title(), "Kronos 回溯驗證｜台股研究台")
+        self.assertEqual(self.page.locator('#watchlist .chip[aria-current="true"]').get_attribute("data-code"), "kronos")
+        t = k.inner_text()
+        for s in ("Kronos 模型回溯驗證", "示範資料", "Kronos-mini", "Kronos-small", "20 日方向命中率", "一律看漲",
+                  "排序能力 RankIC", "理想約 78%", "過去 60 日波動", "不會顯示它的預測", "這不是買賣建議"):
+            self.assertIn(s, t)
+        self.assertRegex(t, r"共 \d+ 筆預測、20 檔")
+        k.locator(".kr-per .chart svg").wait_for()
+        a = k.locator(".kr-intro a")
+        self.assertEqual(a.get_attribute("href"), "https://github.com/shiyu-coder/Kronos")
+        self.assertIn("noopener", a.get_attribute("rel"))
+        k.get_by_role("button", name="美股").click()
+        t = self.page.locator(".kronos").inner_text()
+        self.assertIn("美股只有 3 檔", t)
+        self.assertIn("檔數太少", t)
+        self.page.locator(".kronos").get_by_role("button", name="台股").click()
+        self.page.locator(".kronos .kr-per .chart svg").wait_for()
         self.assertEqual(self.errors, [])
 
     def test_us_screen(self):

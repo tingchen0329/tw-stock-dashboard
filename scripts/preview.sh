@@ -19,6 +19,13 @@ else
   rm -rf "$FX"
 fi
 node scripts/build_overview.mjs _site/data
+if [[ "${1:-}" != "--live" ]]; then   # Kronos 成績單：合成結果（隨機漫步，示範頁面用，不需要 torch）
+  KR="$(mktemp -d)"
+  node scripts/export_kline.mjs _site/data "$KR/kline.json" >/dev/null
+  python3 scripts/kronos_eval.py demo --kline "$KR/kline.json" --out "$KR/out" 2>/dev/null
+  python3 scripts/kronos_eval.py attach --src "$KR/out" --out _site/data --allow-test
+  rm -rf "$KR"
+fi
 
 [[ "${1:-}" == "--build" ]] && exit 0
 echo "→ http://localhost:${PORT:-8000}"

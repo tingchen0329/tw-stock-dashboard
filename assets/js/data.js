@@ -72,6 +72,9 @@ export const loadSbl = () => fetchJSON(v('sbl.json'), { ttl: 10 * 60 * 1000, per
 /** 選股條件回測資料（約 100 KB）：打開台股選股頁才下載 */
 export const loadBacktest = () => fetchJSON(v('backtest.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 20000 });
 
+/** Kronos 回溯驗證成績單（約 20 KB）：打開 #kronos 才下載；版本用 meta.kronos.generatedAt */
+export const loadKronos = (ver) => fetchJSON(v('kronos_eval.json', ver || version), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });
+
 /** 全市場選股資料（約 300 KB，壓縮後約 80 KB）：第一次打開選股頁才下載 */
 export const loadScreen = () => fetchJSON(v('screen.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 20000 });
 
