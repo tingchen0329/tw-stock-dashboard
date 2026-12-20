@@ -399,6 +399,7 @@ def cmd_restore(a) -> int:
     if src not in ("web", "cache"):
         log(f"取不到網站資料（{src}）")
         return 1
+    (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), "utf-8")   # restore_previous 只取回清單上的檔案
     log(f"已取回網站資料（{src}，{meta.get('generatedAt')}）")
     return 0
 

@@ -250,6 +250,31 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sorted(ev["results"]), ["mini", "small"])
 
 
+class Restore(unittest.TestCase):
+    def test_restore_writes_meta_for_export(self):
+        """restore 取回的資料要能直接給 export_kline.mjs 用（需要 meta.json）"""
+        import fetch_data as fd
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            cache = d / "cache"
+            (cache / "stock").mkdir(parents=True)
+            (cache / "stock" / "2330.json").write_text("{}")
+            (cache / "datasets.json").write_text("{}")
+            meta = {"schema": 1, "generatedAt": "2026-12-20T19:30:00+08:00", "watchlist": ["2330"],
+                    "bytes": {"stock/2330.json": 2}}
+            (cache / "meta.json").write_text(json.dumps(meta))
+            old = fd.RESTORE_WAITS
+            fd.RESTORE_WAITS = (0,)
+            try:
+                rc = ke.main(["restore", "--site-url", "http://127.0.0.1:9/", "--out", str(d / "site"),
+                              "--fallback-dir", str(cache)])
+            finally:
+                fd.RESTORE_WAITS = old
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads((d / "site" / "meta.json").read_text())["watchlist"], ["2330"])
+            self.assertTrue((d / "site" / "stock" / "2330.json").exists())
+
+
 class Workflow(unittest.TestCase):
     def test_pinned_versions_match_workflow(self):
         wf = (ROOT / ".github/workflows/kronos-eval.yml").read_text()
