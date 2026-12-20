@@ -63,9 +63,10 @@ export function renderKronos(host, data, { market = 'tw', onMarket = null } = {}
   const cards = ms.map((k) => {
     const v = V[k];
     const info = data.models?.[k] ?? {};
-    return h('div', { class: `panel kr-card${data.best === k ? ' best' : ''}` },
+    const strong = data.best === k && (v?.phase2 || v?.checks?.some((c) => c.ok));
+    return h('div', { class: `panel kr-card${strong ? ' best' : ''}` },
       h('h3', {}, label(k), h('span', { class: 'muted' }, `（${info.params ?? ''} 參數）`),
-        data.best === k && ms.length > 1 ? h('span', { class: 'badge' }, '表現較好') : null),
+        data.best === k && ms.length > 1 && (v?.phase2 || v?.checks?.some((c) => c.ok)) ? h('span', { class: 'badge' }, '表現較好') : null),
       v ? h('p', { class: `kr-verdict ${v.phase2 ? 'ok' : 'no'}` }, v.text) : null,
       v ? h('ul', { class: 'kr-checks' }, v.checks.map((c) =>
         h('li', { class: c.ok ? 'ok' : 'no' }, h('span', { class: 'kr-mark', 'aria-label': c.ok ? '通過' : '未通過' }, c.ok ? '✓' : '✗'), c.text))) : null);
