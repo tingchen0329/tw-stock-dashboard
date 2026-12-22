@@ -455,6 +455,31 @@ def make(out: Path, today: dt.date, xss: bool) -> None:
          "ClosePrice": "280.00", "PriceEarningRatio": "35.40"}])
     w("openapi_v1_tpex_trading_warning_note.json", [
         {"Date": f"{last_day:%Y%m%d}", "SecuritiesCompanyCode": "5289", "CompanyName": "宜鼎", "AccumulationSituation": "最近10個營業日已有5次"}])
+    # 重大訊息（證交所「主旨 」欄位名稱有多餘空白；櫃買代號、名稱是英文欄位、發言時間沒補零）
+    def news(code, name, subject, detail, fact=last_day, clause="第51款", time_="145716", d=last_day):
+        return {"出表日期": roc(nxt[0]), "發言日期": roc(d), "發言時間": time_, "公司代號": code, "公司名稱": name,
+                "主旨 ": subject, "符合條款": clause, "事實發生日": roc(fact), "說明": detail}
+    conf_day, board_day = nxt[2], nxt[4]
+    w("v1_opendata_t187ap04_L.json", [
+        news("2330", "台積電", "本公司受邀參加券商舉辦之\r\n法人說明會", f"1.召開法人說明會之日期:{rs(conf_day)}\n2.召開法人說明會之時間:14 時 00 分\n3.其他應敘明事項:無", conf_day, "第12款"),
+        news("2330", "台積電", "公告本公司115年第3季財務報告董事會召開日期", f"1.董事會召集通知日:{rs(last_day)}\n2.董事會預計召開日期:{rs(board_day)}\n3.預計提報董事會或經董事會決議之財務報告年季:115年第3季", last_day, "第31款", "150102"),
+        news("2330", "台積電", "公告本公司取得設備", "1.標的物之名稱及性質:機器設備\n" + "2.交易總金額:新台幣 10 億元\n" * 20, last_day, "第20款", "173005"),
+        news("9999", "清單外公司", "澄清媒體報導 <b>不是標籤</b>", "1.事實發生日:x")])
+    w("openapi_v1_mopsfin_t187ap04_O.json", [
+        {"Date": roc(last_day), "發言日期": roc(days[-2]), "發言時間": "70003", "SecuritiesCompanyCode": "5289", "CompanyName": "宜鼎",
+         "主旨": "公告本公司董事會決議發放現金股利", "符合條款": "第14款", "事實發生日": roc(days[-2]), "說明": "1.董事會決議日期"}])
+    # 除權除息預告、股東會日期（證交所、櫃買；櫃買欄位名稱官方拼成 ExRrights）
+    w("v1_exchangeReport_TWT48U_ALL.json", [
+        {"Date": roc(nxt[1]), "Code": "2454", "Name": "聯發科", "Exdividend": "息", "CashDividend": "29.000000", "StockDividendRatio": ""},
+        {"Date": roc(nxt[3]), "Code": "0050", "Name": "元大台灣50", "Exdividend": "息", "CashDividend": "", "StockDividendRatio": ""},
+        {"Date": roc(days[-3]), "Code": "2344", "Name": "華邦電", "Exdividend": "息", "CashDividend": "1.0", "StockDividendRatio": ""}])
+    w("openapi_v1_tpex_exright_prepost.json", [
+        {"ExRrightsExDividendDate": roc(nxt[1]), "SecuritiesCompanyCode": "5289", "CompanyName": "宜鼎", "ExRrightsExDividend": "除權息", "CashDividend": "2.50000000"}])
+    w("v1_opendata_t187ap41_L.json", [
+        {"出表日期": roc(last_day), "公司代號": "2330", "公司名稱": "台積電", "股東常(臨時)會": "常會", "開會日期": "1150604", "是否改選董監": "否"},
+        {"出表日期": roc(last_day), "公司代號": "2344", "公司名稱": "華邦電", "股東常(臨時)會": "臨時會", "開會日期": roc(nxt[4]), "是否改選董監": "是"}])
+    w("openapi_v1_mopsfin_t187ap41_O.json", [
+        {"Date": roc(last_day), "SecuritiesCompanyCode": "5289", "CompanyName": "宜鼎", "股東常(臨時)會": "常會", "開會日期": "1150610", "是否改選董監": "否"}])
     # 期交所：三大法人臺股期貨未平倉、臺指選擇權 Put/Call 比（近 20 個交易日）
     w("v1_MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate.json", [
         {"Date": f"{last_day:%Y%m%d}", "ContractCode": "臺股期貨", "Item": who, "OpenInterest(Long)": "0", "OpenInterest(Short)": "0",

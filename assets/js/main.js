@@ -11,7 +11,7 @@
  *       c. 使用者若在途中改查別檔，前一個請求以 AbortController 取消 → 不會出現「資料錯置」
  */
 
-import { loadBootstrap, loadStock, loadScreen, loadUsOverview, loadUsStock, loadUsScreen, loadAiConfig, loadMacroHist, loadHolders, loadSbl, loadBacktest, loadKronos } from './data.js';
+import { loadBootstrap, loadStock, loadScreen, loadUsOverview, loadUsStock, loadUsScreen, loadAiConfig, loadMacroHist, loadHolders, loadSbl, loadNews, loadNewsAll, loadEvents, loadBacktest, loadKronos } from './data.js';
 import { buildIndex, search, resolveExact, highlightParts, marketLabel } from './search.js';
 import { summarize, marketRow, usMarketRow, peerStats, insiderStats, alertFor } from './analytics.js';
 import { checkStock, screenIndex } from './checks.js';
@@ -228,12 +228,14 @@ async function showStock(code) {
   document.title = `${code} ${info.name}｜台股研究台`;
   markMarket(false);
 
+  const newsKey = boot.meta.watchlist?.includes(code) ? 'news' : 'newsAll';   // 清單外的個股用另一份（只有主旨）
+
   const draw = (tables, meta) => {
     if (state.current !== cur) return;     // 已經換股票了，丟棄舊結果
     cur.tables = tables;
     const actions = state.boot.actions?.rows?.[code] ?? null;
     cur.summary = summarize({ info, mkt, quote, tables, asOf, bench: state.boot.macro?.bench?.tw, actions, holders: state.holders,
-      sbl: state.sbl, alerts: state.boot.alerts, today: alertDay() });
+      sbl: state.sbl, alerts: state.boot.alerts, news: state[newsKey], events: state.events, market: boot.meta.market, today: alertDay() });
     cur.summary.peers = state.peerData.tw ? peerStats(state.peerData.tw, code, 'industry') : null;
     if (state.peerData.tw && !state.screenIdx) state.screenIdx = screenIndex(state.peerData.tw);
     cur.summary.checks = checkStock({ info, mkt, asOf, quote, tables, screen: state.screenIdx?.get(code) ?? null, actions,
@@ -245,6 +247,7 @@ async function showStock(code) {
       range: state.range,
       pending: !meta.done,
       peersLoading: !state.peerData.tw && !state.peerData.twFailed,
+      newsLoading: state[newsKey] === undefined || !!state.loading?.has(newsKey),
       errors: meta.errors,
       source: meta.source,
       fetchedAt: meta.fetchedAt,
@@ -279,6 +282,16 @@ async function showStock(code) {
     state.sbl = null;
     loadSbl().then((d) => { state.sbl = d; }, () => {})
       .then(() => { if (state.current === cur && cur.lastMeta) draw(cur.tables, cur.lastMeta); });
+  }
+  // 重大訊息、除權息預告、股東會日期：背景載入，回來後重畫
+  for (const [key, load] of [[newsKey, newsKey === 'news' ? loadNews : loadNewsAll], ['events', loadEvents]]) {
+    if (state[key] !== undefined) continue;
+    state[key] = null;
+    (state.loading ??= new Set()).add(key);
+    load().then((d) => { state[key] = d; }, () => {})
+      .then(() => {
+        state.loading.delete(key);
+        if (state.current === cur && cur.lastMeta) draw(cur.tables, cur.lastMeta); });
   }
   $('stock').scrollIntoView?.({ block: 'nearest' });
 

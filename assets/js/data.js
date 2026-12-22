@@ -69,6 +69,11 @@ export const loadMacroHist = () => fetchJSON(v('macro_hist.json', macroVersion),
 export const loadHolders = () => fetchJSON(v('holders.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });
 /** 借券賣出餘額（追蹤清單逐日累積）：個股頁背景載入 */
 export const loadSbl = () => fetchJSON(v('sbl.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });
+/** 重大訊息（近 30 天逐日累積）：追蹤清單一份（含說明開頭）；其他公司另一份（只有主旨），查清單外的個股才下載 */
+export const loadNews = () => fetchJSON(v('news.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });
+export const loadNewsAll = () => fetchJSON(v('news_all.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });
+/** 公司事件（除權息預告、股東會日期，約數十 KB）：個股頁背景載入 */
+export const loadEvents = () => fetchJSON(v('events.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });
 /** 選股條件回測資料（約 100 KB）：打開台股選股頁才下載 */
 export const loadBacktest = () => fetchJSON(v('backtest.json'), { ttl: 10 * 60 * 1000, persist: true, timeout: 20000 });
 

@@ -253,6 +253,30 @@ class Dashboard(unittest.TestCase):
         self.assertIn("借券 5日", self.page.locator("table.ov thead").inner_text())
         self.assertEqual(self.errors, [])
 
+    def test_news_and_events(self):
+        """接下來的事件、重大訊息（v7.6）"""
+        self.open("#2330")
+        ev = self.page.locator(".panel", has_text="接下來的事件")
+        ev.filter(has_text="董事會（提報財報）").wait_for()
+        t = ev.inner_text()
+        self.assertRegex(t, r"10/22（四）\s+3 天後\s+法人說明會")
+        self.assertRegex(t, r"11/10（二）\s+22 天後\s+10 月營收公布期限")
+        self.assertNotIn("財報公布期限", t)                                      # 已公告董事會日期 → 不列期限
+        news = self.page.locator(".panel", has_text="重大訊息").filter(has=self.page.locator(".news-list"))
+        self.assertIn("近 30 天共 3 則，更新到 10/19", news.inner_text())
+        news.locator("summary", has_text="公告本公司取得設備").click()
+        self.assertIn("交易總金額:新台幣 10 億元", news.inner_text())
+        # 沒有的區塊不可以在頁面上留下「null」文字
+        self.assertEqual(self.page.evaluate("[...document.querySelector('#stock').childNodes].filter((n) => n.nodeType === 3).length"), 0)
+        self.open("#2454")
+        ev = self.page.locator(".panel", has_text="接下來的事件")
+        ev.filter(has_text="現金股利 29 元").wait_for()
+        self.assertIn("處置最後一天", ev.inner_text())
+        self.open("#9999")                                                       # 清單外：另一份檔案，只有主旨；內容不當成 HTML
+        news = self.page.locator(".news-line", has_text="澄清媒體報導 <b>不是標籤</b>")
+        news.wait_for()
+        self.assertEqual(self.page.locator(".news-list details").count(), 0)
+
     def test_screener_backtest(self):
         self.page.goto(self.base + "#screen")
         bt = self.page.locator(".backtest")

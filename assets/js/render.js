@@ -13,6 +13,7 @@ import { klineChart } from './kline.js';
 let priceMode = 'raw';
 import { lineChart, barChart, tableView } from './charts.js';
 import { marketLabel } from './search.js';
+import { deadlinesOmitted } from './events.js';
 
 /** 建立元素：h('div', {class:'x', on:{click}}, '文字', 子節點...) */
 export function h(tag, attrs = {}, ...children) {
@@ -300,6 +301,41 @@ function alertBox(al) {
     ...lines,
     d?.detail ? h('details', {}, h('summary', {}, '處置內容（證交所 / 櫃買公告）'), h('p', {}, d.detail)) : null,
     h('p', { class: 'muted' }, `資料：證交所、櫃買中心公告，更新於 ${F.when(al.asOf)}`));
+}
+
+/** 事件時間表：公司公告的日期（法說會、董事會、除權息、股東會、處置）＋ 營收 / 財報法定期限 */
+function renderEvents(s) {
+  const list = s.upcoming;
+  const omit = deadlinesOmitted(s.info) ? h('p', { class: 'note' }, '金融保險業（及有保險子公司的公司）營收、財報期限與一般公司不同，這裡沒有列出。') : null;
+  return panel('接下來的事件', '今天起 120 天內；「期限」是法定最後一天，不是公司預告的日期',
+    list?.length ? h('ol', { class: 'ev-list' }, list.map((e) => h('li', { class: e.deadline ? 'deadline' : '' },
+      h('time', { datetime: e.date }, F.dayLabel(e.date)),
+      h('span', { class: 'ev-days' }, e.days === 0 ? '今天' : `${e.days} 天後`),
+      h('span', { class: 'ev-body' }, h('b', {}, e.label), e.note ? h('span', { class: 'muted' }, `　${e.note}`) : null))))
+      : h('p', { class: 'note' }, '目前沒有已公告的事件'),
+    omit,
+    h('p', { class: 'note' }, '來源：公開資訊觀測站重大訊息、證交所與櫃買中心除權息預告表及股東會彙總表、FinMind 股利政策'));
+}
+
+const MOPS_URL = 'https://mops.twse.com.tw/';
+/** 近 30 天重大訊息 */
+function renderNews(n, state) {
+  const sub = n ? `近 ${n.days} 天共 ${n.items.length} 則，更新到 ${F.when(n.asOf)} 的公告${n.full ? '' : `（本站從 ${F.when(n.since)} 起逐日收錄）`}` : null;
+  const item = (x) => {
+    const title = [h('time', { datetime: x.date }, `${F.when(x.date)} ${x.time ?? ''}`.trim()), h('span', {}, x.subject)];
+    return h('li', {}, x.detail
+      ? h('details', {}, h('summary', {}, ...title), h('p', {}, x.detail))
+      : h('p', { class: 'news-line' }, ...title));
+  };
+  const more = n && n.items.length > 8
+    ? h('details', { class: 'news-more' }, h('summary', {}, `其他 ${n.items.length - 8} 則`), h('ul', { class: 'news-list' }, n.items.slice(8).map(item))) : null;
+  return panel('重大訊息', sub,
+    !n ? h('p', { class: 'note' }, state.newsLoading ? '載入中…' : 'N/A（重大訊息資料還沒抓到）')
+      : n.items.length ? h('ul', { class: 'news-list' }, n.items.slice(0, 8).map(item))
+        : h('p', { class: 'note' }, n.full ? '近 30 天沒有重大訊息' : `${F.when(n.since)} 起收錄的公告中沒有這家公司`),
+    more,
+    h('p', { class: 'note' }, '官方每天清晨公布前一天的公告（上櫃可能再晚一天），當天的要隔天才看得到；全文見 ',
+      h('a', { href: MOPS_URL, target: '_blank', rel: 'noopener noreferrer' }, '公開資訊觀測站')));
 }
 
 /** 千張大戶持股比例的週線（累積滿 3 週才畫） */
@@ -720,15 +756,17 @@ export function renderStock(host, s, state) {
   const divPanel = us ? null : renderDividends(s.dividends, s, state, charts);
   const insPanel = us ? renderInsider(s.insider, state) : null;
 
-  host.replaceChildren(
+  // replaceChildren(null) 會把「null」當文字插進頁面 → 先濾掉沒有的區塊
+  host.replaceChildren(...[
     head, quote, us ? null : alertBox(s.alert), comp, checksEl, tiles,
     h('div', { class: 'grid' }, pricePanel, techPanel),
+    us ? null : h('div', { class: 'grid even' }, renderEvents(s), renderNews(s.news, state)),
     // 美股沒有月營收、法人籌碼 → 河流圖 + 財報、季度趨勢 + 相對大盤、內部人 + 同業
     ...(us ? [h('div', { class: 'grid even' }, riverPanel, fundPanel), h('div', { class: 'grid even' }, qPanel, riskPanel),
       h('div', { class: 'grid even' }, insPanel, peerPanel)]
       : [h('div', { class: 'grid even' }, riverPanel, revPanel), h('div', { class: 'grid even' }, chipPanel, fundPanel),
         h('div', { class: 'grid even' }, qPanel, riskPanel), h('div', { class: 'grid even' }, divPanel, peerPanel)]),
-  );
+  ].filter(Boolean));
   return () => charts.forEach((ch) => ch.destroy());
 }
 

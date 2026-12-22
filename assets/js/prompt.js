@@ -10,6 +10,7 @@
 import * as F from './format.js';
 import { completeness } from './analytics.js';
 import { marketLabel } from './search.js';
+import { deadlinesOmitted } from './events.js';
 
 const pct = (v, dp = 1) => F.pct(v, dp, true);
 const join = (parts) => parts.filter(Boolean).join('｜');
@@ -45,6 +46,25 @@ function alertLine(al) {
   ])}`;
 }
 
+const cut = (t, n) => (t.length > n ? `${t.slice(0, n)}…` : t);
+
+/** 接下來的事件（公司公告的日期 + 法定期限） */
+function eventsLine(s) {
+  const list = (s.upcoming || []).slice(0, 8);
+  const omit = deadlinesOmitted(s.info) ? '；營收、財報期限未列（金融保險業規定不同）' : '';
+  if (!list.length) return `【接下來的事件】目前沒有已公告的事件${omit}`;
+  return `【接下來的事件】${join(list.map((e) => `${F.dayLabel(e.date)}${e.deadline ? '前' : ''} ${e.label}${e.note && !e.deadline ? `：${cut(e.note, 50)}` : ''}`))}${omit}`;
+}
+
+/** 重大訊息主旨（公開資訊觀測站），最多 8 則 */
+function newsLine(n) {
+  if (!n) return '【重大訊息】N/A';
+  const range = `${n.full ? `近 ${n.days} 天` : `${F.when(n.since)} 起收錄`}，更新到 ${F.when(n.asOf)}`;
+  if (!n.items.length) return `【重大訊息，${range}】無`;
+  const more = n.items.length > 8 ? `（共 ${n.items.length} 則，列最新 8 則）` : '';
+  return `【重大訊息主旨，${range}】${more}\n${n.items.slice(0, 8).map((x) => `　${F.when(x.date)} ${cut(x.subject, 70)}`).join('\n')}`;
+}
+
 function macroLine(macro) {
   if (!macro.length) return 'N/A';
   return join(macro.map((m) => {
@@ -75,12 +95,13 @@ function techLines(t) {
   ];
 }
 
-const instructions = (aspects, index) => `請用繁體中文輸出，先結論後理由，每個判斷都引用上方數字：
+const instructions = (aspects, index, events = false) => `請用繁體中文輸出，先結論後理由，每個判斷都引用上方數字：
 1. 結論：評級（偏多／中性偏多／中性／中性偏空／偏空）、操作週期、一句理由
 2. 價位表（Markdown 表格，欄位：項目｜價位｜依據）：買進區間、加碼點、賣出區間、支撐 1、支撐 2、壓力 1、壓力 2、破線停損價、合理價（本益比 × EPS）
 3. ${aspects}，各 2–3 句
 4. 三大優勢、三大風險；壓力測試：${index}回檔 10% 時可能價位
-5. 操作前要再確認的 3 個數字
+5. 操作前要再確認的 3 個數字${events ? `
+6. 接下來的事件：只談上方列出的事件與重大訊息，依日期說明可能影響與觀察重點；沒有列出的不要自行補充` : ''}
 規則：只用上方數據，N/A 照寫不推測；推估值標「推估」；不用 emoji；結尾註明「非投資建議」。`;
 
 /** 股利政策與填息（台股） */
@@ -173,7 +194,7 @@ export function buildPrompt(s, meta, macro = []) {
 
   L.push(`你是台股分析師，依下列數據分析 ${info.code} ${info.name}（${marketLabel(info.market)}｜${info.industry || '產業 N/A'}）。`);
   L.push(`資料日：${dataDay ? `${F.dayLabel(dataDay)}收盤` : 'N/A'}｜完整度 ${c.pct}%${c.missing.length ? `｜缺：${c.missing.join('、')}` : ''}`);
-  L.push('來源：證交所、櫃買中心、FinMind、Yahoo、期交所；景氣燈號、PMI、借券、千張大戶、董監持股無資料');
+  L.push('來源：證交所、櫃買中心、FinMind、Yahoo、期交所、集保結算所、公開資訊觀測站；景氣燈號、PMI、董監持股、新聞報導無資料');
   L.push('');
 
   L.push(`【總經】${macroLine(macro)}`);
@@ -217,6 +238,8 @@ export function buildPrompt(s, meta, macro = []) {
     holderLine(s.holders),
   ])}`);
   if (alertLine(s.alert)) L.push(alertLine(s.alert));
+  L.push(eventsLine(s));
+  L.push(newsLine(s.news));
 
   L.push(riskLine(s.risk));
   L.push(peerLine(s.peers));
@@ -232,6 +255,6 @@ export function buildPrompt(s, meta, macro = []) {
     : `【本益比河流圖】${na === 'N/A' ? 'N/A（虧損或資料不足，改用股價淨值比）' : na}`);
   L.push('');
 
-  L.push(instructions('總經、股價、基本面、籌碼、技術、估值', '加權指數'));
+  L.push(instructions('總經、股價、基本面、籌碼、技術、估值', '加權指數', true));
   return L.join('\n');
 }

@@ -1212,6 +1212,116 @@ class AlertsDerivsSbl(unittest.TestCase):
             self.assertEqual(sc["rows"], [["2330", 24156, 156], ["9999", None, None]])
 
 
+class NewsAndEvents(unittest.TestCase):
+    """v7.6：重大訊息（累積 30 天）、除權息預告、股東會日期"""
+    CONF = {"出表日期": "1151221", "發言日期": "1151220", "發言時間": "164510", "公司代號": "7765", "公司名稱": "中華資安",
+            "主旨 ": "本公司受邀參加元大證券舉辦之\r\n法人說明會", "符合條款": "第12款", "事實發生日": "1151223", "說明": "1.事實發生日:115/12/23"}
+
+    def test_parse_both_markets(self):
+        r = fd.parse_news([self.CONF])["7765"][0]                  # 證交所：「主旨 」欄位名稱有多餘空白
+        self.assertEqual(r[:6], ["2026-12-20", "16:45", "本公司受邀參加元大證券舉辦之法人說明會", "第12款", "conf", "2026-12-23"])
+        t = fd.parse_news([{"Date": "1151005", "發言日期": "1151004", "發言時間": "70003", "SecuritiesCompanyCode": "4530",
+                            "CompanyName": "天意能創", "主旨": "公告本公司名稱\r\nABC to\r\nDEF", "符合條款": "第53款", "事實發生日": "1150708", "說明": "x" * 500}])["4530"][0]
+        self.assertEqual(t[:3], ["2026-10-04", "07:00", "公告本公司名稱 ABC to DEF"])
+        self.assertEqual((t[4], t[5]), (None, None))
+        self.assertEqual(len(t[6]), fd.NEWS_DETAIL + 1)             # 截斷並加「…」
+        with self.assertRaisesRegex(RuntimeError, "解析不出來，欄位：foo"):
+            fd.parse_news([{"foo": 1}])
+        self.assertEqual(fd.parse_news([]), {})
+
+    def test_event_dates_only_from_fixed_formats(self):
+        E = fd.news_event
+        self.assertEqual(E("公告本公司115年第1季財務報告董事會召開日期", "1.董事會召集通知日:115/04/27 2.董事會預計召開日期:115/05/06 3.預計", "2026-04-27"), ("board", "2026-05-06"))
+        self.assertEqual(E("公告本公司115年第1季財務報告董事會召開日期", "1.董事會召集通知日:115/04/27", "2026-04-27"), (None, None))   # 找不到日期不猜
+        self.assertEqual(E("公告本公司董事會通過115年第一季財務報告", "1.提報董事會或經董事會決議日期:115/04/27", "2026-04-27"), (None, None))
+        self.assertEqual(E("天鈺115年第一季法人說明會", "1.召開法人說明會之日期:115/05/11", "2026-04-27"), ("conf", "2026-05-11"))
+        self.assertEqual(E("公告召開股東常會", "x", "2026-04-27"), (None, None))
+        self.assertIsNone(fd._find_date("日期", "日期:115/13/45"))
+
+    def run_news(self, out, today, twse, tpex, codes):
+        class Tx:
+            def get_json(self, url, params=None, kind="public"):
+                v = tpex if "tpex" in url else twse
+                if isinstance(v, Exception):
+                    raise v
+                return v
+        r = fd.SourceReport()
+        fd.update_news(Tx(), r, out, today, codes)
+        read = lambda n: json.loads((out / n).read_text()) if (out / n).exists() else None
+        return r, read("news.json"), read("news_all.json")
+
+    def test_accumulates_30_days_keeps_future_events_and_splits_by_watchlist(self):
+        N = lambda code, day, subject, **k: {"發言日期": day, "發言時間": "80000", "公司代號": code, "主旨 ": subject, "說明": "內容", **k}
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            _, w, a = self.run_news(out, dt.date(2026, 11, 2), [N("2330", "1151101", "舊公告"), N("2330", "1151101", "法人說明會", 事實發生日="1151230"),
+                                                                 N("1101", "1151101", "台泥公告")], RuntimeError("HTTP 503"), ["2330"])
+            self.assertEqual([len(w["rows"]["2330"]), list(a["rows"])], [2, ["1101"]])
+            self.assertEqual(w["asOf"], {"twse": "2026-11-01"})
+            self.assertEqual(len(a["cols"]), len(a["rows"]["1101"][0]))         # 清單外不含說明
+            self.assertNotIn("detail", a["cols"])
+            # 同一天重抓不重複；40 天後：舊公告過期，日期還沒到的法說會保留；1101 加入清單
+            r, w, a = self.run_news(out, dt.date(2026, 12, 12), [N("2330", "1151211", "新公告"), N("2330", "1151211", "新 公告")], [], ["2330", "1101"])
+            self.assertEqual([x[2] for x in w["rows"]["2330"]], ["新 公告", "法人說明會"])
+            self.assertEqual(w["since"], "2026-11-01")
+            self.assertTrue(r.items["tpex_news"]["ok"])                          # 空清單（連假）不算失敗
+            self.assertNotIn("1101", w["rows"])
+            # 兩邊都失敗：沿用上一份
+            r, w2, _ = self.run_news(out, dt.date(2026, 12, 13), RuntimeError("x"), RuntimeError("x"), ["2330", "1101"])
+            self.assertEqual(w2["rows"], w["rows"])
+            self.assertFalse(r.items["twse_news"]["ok"])
+
+    def test_never_succeeded_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, w, a = self.run_news(Path(d), dt.date(2026, 12, 12), RuntimeError("x"), RuntimeError("x"), ["2330"])
+            self.assertEqual((w, a), (None, None))
+
+    def test_code_moves_between_files_with_watchlist(self):
+        N = {"發言日期": "1151211", "發言時間": "80000", "公司代號": "1101", "主旨 ": "公告", "說明": "內容"}
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            self.run_news(out, dt.date(2026, 12, 12), [N], [], [])
+            _, w, a = self.run_news(out, dt.date(2026, 12, 13), RuntimeError("x"), RuntimeError("x"), ["1101"])
+            self.assertEqual((list(w["rows"]), list(a["rows"])), (["1101"], []))
+            self.assertEqual(len(w["rows"]["1101"][0]), len(w["cols"]))
+
+    def test_events_once_a_day_and_keep_previous_on_failure(self):
+        calls = []
+
+        class Tx:
+            fail = False
+
+            def get_json(self, url, params=None, kind="public"):
+                calls.append(url)
+                if "tpex" in url and self.fail:
+                    raise RuntimeError("HTTP 503")
+                if "TWT48U" in url:
+                    return [{"Date": "1151216", "Code": "00404A", "Exdividend": "息", "CashDividend": "0.3"},
+                            {"Date": "1160104", "Code": "00406A", "Exdividend": "息", "CashDividend": ""}]
+                if "exright_prepost" in url:
+                    return [{"ExRrightsExDividendDate": "1160105", "SecuritiesCompanyCode": "5289", "ExRrightsExDividend": "除權息", "CashDividend": "2.5"}]
+                if "t187ap41_L" in url:
+                    return [{"公司代號": "1201", "股東常(臨時)會": "臨時會", "開會日期": "1151230", "是否改選董監": "是"}]
+                return [{"SecuritiesCompanyCode": "5289", "股東常(臨時)會": "常會", "開會日期": "1150610", "是否改選董監": "否"}]
+        with tempfile.TemporaryDirectory() as d:
+            out, tx = Path(d), Tx()
+            fd.update_events(tx, fd.SourceReport(), out, dt.date(2026, 12, 22))
+            e = json.loads((out / "events.json").read_text())
+            self.assertEqual(e["exdiv"]["twse"]["rows"], {"00406A": [["2027-01-04", "息", None]]})   # 過去的不留；金額未公告 → None
+            self.assertEqual(e["exdiv"]["tpex"]["rows"], {"5289": [["2027-01-05", "權息", 2.5]]})
+            self.assertEqual(e["agm"]["twse"]["rows"], {"1201": [["2026-12-30", "臨時會", True]]})
+            n = len(calls)
+            fd.update_events(tx, fd.SourceReport(), out, dt.date(2026, 12, 22))
+            self.assertEqual(len(calls), n)                                       # 同一天不重抓
+            tx.fail = True
+            r = fd.SourceReport()
+            fd.update_events(tx, r, out, dt.date(2026, 12, 23))
+            e = json.loads((out / "events.json").read_text())
+            self.assertEqual(e["exdiv"]["tpex"]["rows"], {"5289": [["2027-01-05", "權息", 2.5]]})   # 櫃買失敗：沿用
+            self.assertEqual(e["exdiv"]["tpex"]["asOf"], "2026-12-22")
+            self.assertFalse(r.items["tpex_exdiv"]["ok"])
+
+
 class RunHealth(unittest.TestCase):
     """v7.4：重複 / 週末排程略過、期交所被擋改用 FinMind、Yahoo 限流、減資逐檔、上市日期"""
 
@@ -1225,8 +1335,15 @@ class RunHealth(unittest.TestCase):
         # 週六 06:30 後第一次照跑（抓美股週五收盤），之後到週一 08:00 都略過
         self.assertNotEqual(fd.plan_mode("smart", T("2026-12-19T08:36"), meta)[0], "skip")
         after = {**meta, "macroAt": "2026-12-19T08:40:00+08:00"}
-        for t in ("2026-12-19T23:00", "2026-12-20T12:00", "2026-12-21T07:59"):
+        for t in ("2026-12-19T08:55", "2026-12-20T02:00", "2026-12-21T07:59"):
             self.assertEqual(fd.plan_mode("smart", T(t), after)[0], "skip", t)
+        # v7.6：週六、週日 09:00 後各再更新一次（重大訊息每天只公布前一天的，漏一天就補不回來）
+        self.assertNotEqual(fd.plan_mode("smart", T("2026-12-19T09:47"), after)[0], "skip")
+        sat = {**meta, "macroAt": "2026-12-19T09:50:00+08:00"}
+        for t in ("2026-12-19T23:00", "2026-12-20T08:59"):
+            self.assertEqual(fd.plan_mode("smart", T(t), sat)[0], "skip", t)
+        self.assertNotEqual(fd.plan_mode("smart", T("2026-12-20T09:47"), sat)[0], "skip")
+        self.assertEqual(fd.plan_mode("smart", T("2026-12-20T23:00"), {**meta, "macroAt": "2026-12-20T09:50:00+08:00"})[0], "skip")
         self.assertEqual(fd.plan_mode("smart", T("2026-12-21T09:30"), after)[0], "auto")
         self.assertEqual(fd.plan_mode("smart", T("2026-12-19T08:36"), None)[0], "smart")            # 取不到 meta：交給抓取步驟
         # 交易日收盤後該做完整更新時，即使剛跑過也照跑

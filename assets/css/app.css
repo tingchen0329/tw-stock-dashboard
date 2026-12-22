@@ -418,6 +418,20 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; color:
 .alert-box p { margin: 2px 0; }
 .alert-box details { margin: 4px 0; font-size: 13px; color: var(--ink-2); }
 .alert-box .muted { font-size: 12px; }
+/* 事件時間表、重大訊息 */
+.ev-list, .news-list { list-style: none; margin: 6px 0; padding: 0; font-size: 14px; }
+.ev-list li { display: grid; grid-template-columns: 6.6em 4.6em 1fr; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--hair); }
+.ev-list li:last-child, .news-list > li:last-child { border-bottom: 0; }
+.ev-list time, .news-list time { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+.ev-days { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.ev-list .muted { font-size: 13px; }
+.ev-list li.deadline b { font-weight: 500; }
+.news-list > li { padding: 6px 0; border-bottom: 1px solid var(--hair); overflow-wrap: anywhere; }
+.news-list summary { cursor: pointer; }
+.news-list summary time, .news-line time { margin-right: 8px; }
+.news-list p { margin: 0; }
+.news-list details p { margin: 6px 0 2px; font-size: 13px; color: var(--ink-2); }
+.news-more > summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
 .tag.al-disposal { color: var(--bad); border-color: var(--bad); }
 .tag.al-watch, .tag.al-notice { color: var(--warn); border-color: var(--warn); }
 .banner.tw-alert a { color: inherit; font-weight: 600; }

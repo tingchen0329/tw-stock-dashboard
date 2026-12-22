@@ -14,6 +14,7 @@
  */
 
 import { isNum, period } from './format.js';
+import { newsFor, upcomingEvents } from './events.js';
 
 /* ───────────── 基本工具 ───────────── */
 
@@ -850,7 +851,7 @@ export function marketRow(market, code) {
  */
 const SOURCE = { twse: '證交所', tpex: '櫃買中心', us: 'Yahoo + SEC 推算' };
 
-export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = null, dividends = null, actions = null, holders = null, sbl = null, alerts = null, today: todayStr = null }) {
+export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = null, dividends = null, actions = null, holders = null, sbl = null, alerts = null, news = null, events: corpEvents = null, market = null, today: todayStr = null }) {
   const ps = priceSeries(tables.price);
   const tech = technicals(ps);
   // 還原股價：台股用除權息結果（分批更新，還沒抓到前 available = false）、美股用 Yahoo 配息
@@ -904,6 +905,8 @@ export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = nu
       : { foreign: mkt.foreign, trust: mkt.trust, dealer: mkt.dealer, total: mkt.inst, date: asOf.inst || officialDate, source: '證交所 T86' }
     : inst ? { ...inst.latest, source: 'FinMind' } : null;
 
+  const alert = us ? null : alertFor(alerts, info.code, todayStr);
+  const revenue = revenueStats(tables.revenue);
   return {
     info,
     price: px,
@@ -912,12 +915,15 @@ export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = nu
     inst,
     tech,
     river: ps.close.length ? peRiver(ps, tables.per) : null,
-    revenue: revenueStats(tables.revenue),
+    revenue,
     margin: marginStats(tables.margin),
     holding: holdingStats(tables.holding),
     holders: info.market === 'us' ? null : holderStats(holders, info.code),
     sbl: info.market === 'us' ? null : sblStats(sbl, info.code, ps),
-    alert: info.market === 'us' ? null : alertFor(alerts, info.code, todayStr),
+    alert,
+    news: us || !todayStr ? null : newsFor(news, info.code, todayStr),
+    upcoming: us || !todayStr ? null : upcomingEvents({ info, news, events: corpEvents, alert, dividend: tables.dividend,
+      revenue: revenue?.latest, latestQuarter: fund?.latestQuarter, market: market ?? {}, today: todayStr }),
     fundamentals: fund,
     dividends: dividendStats(tables.dividend, tables.divResult, ps, fund?.quarters),
     risk: riskStats(adj, bench),

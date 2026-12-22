@@ -1620,6 +1620,184 @@ def update_alerts(tx, report: SourceReport, out: Path, today: dt.date) -> dict[s
 
 
 # ──────────────────────────────────────────────────────────────────────
+# 重大訊息（證交所 t187ap04_L、櫃買 mopsfin_t187ap04_O，每日，免 token）→ news.json / news_all.json
+#   官方每天清晨公布「前一個發言日」的完整清單（櫃買約再晚一天），沒有歷史 → 每次執行合併累積，保留近 30 天
+#   news.json     追蹤清單（含說明開頭），個股頁背景載入
+#   news_all.json 其他上市櫃公司（只留主旨），查清單外的個股才載入
+#   kind / eventDate：法人說明會、提報財報的董事會日期 → 事件時間表（日期還沒到的公告超過 30 天也保留）
+# ──────────────────────────────────────────────────────────────────────
+TWSE_NEWS = f"{TWSE_OPENAPI}/opendata/t187ap04_L"
+TPEX_NEWS = f"{TPEX_OPENAPI}/mopsfin_t187ap04_O"
+NEWS_DAYS = 30
+NEWS_COLS = ["date", "time", "subject", "clause", "kind", "eventDate", "detail"]
+NEWS_DETAIL = 240                         # 說明只留開頭（全文到公開資訊觀測站看）
+_ROC_DATE = r"(?:民國)?\s*(\d{2,3})\s*[/年.]\s*(\d{1,2})\s*[/月.]\s*(\d{1,2})"
+
+
+def _strip_keys(r: dict) -> dict:
+    """官方 JSON 的欄位名稱偶有多餘空白（證交所重大訊息的「主旨 」）"""
+    return {str(k).strip(): v for k, v in r.items()}
+
+
+def _one_line(s: Any) -> str:
+    """公告內文的硬換行：中文字之間直接接起來，其他地方留一個空白"""
+    t = re.sub(r"(?<=[\u3000-\u9fff\uff00-\uffef])\s*[\r\n]+\s*(?=[\u3000-\u9fff\uff00-\uffef])", "", str(s or ""))
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _find_date(pattern: str, text: str) -> str | None:
+    m = re.search(pattern + r"[:：]?\s*" + _ROC_DATE, text)
+    if not m:
+        return None
+    try:
+        return dt.date(int(m[1]) + 1911, int(m[2]), int(m[3])).isoformat()
+    except ValueError:
+        return None
+
+
+def news_event(subject: str, detail: str, fact_date: str | None) -> tuple[str | None, str | None]:
+    """
+    公告 → (事件類型, 事件日期)。只認兩種有固定格式的預告：
+      conf  法人說明會：說明的「召開法人說明會之日期」，沒有就用事實發生日（官方定義 = 召開日）
+      board 提報財報的董事會：說明的「董事會預計召開日期」（找不到日期就不列，不猜）
+    """
+    if re.search(r"董事會.{0,8}召開日期", subject) and re.search(r"財務|財報|自結", subject + detail):
+        d = _find_date(r"董事會(?:預計)?召開日期", detail)
+        return ("board", d) if d else (None, None)
+    if re.search(r"法人說明會|法說會", subject):
+        d = _find_date(r"法人說明會之日期", detail) or fact_date
+        return ("conf", d) if d else (None, None)
+    return None, None
+
+
+def parse_news(rows: Any) -> dict[str, list[list]]:
+    """→ {代號: [NEWS_COLS 列]}；兩個市場的欄位名稱不同（櫃買的代號、名稱是英文欄位）"""
+    out: dict[str, list[list]] = {}
+    rows = [_strip_keys(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    for r in rows:
+        code, d = _code(r), roc_to_iso(pick(r, "發言日期"))
+        subject = _one_line(pick(r, "主旨"))
+        if not code or not d or not subject:
+            continue
+        t = re.sub(r"\D", "", str(pick(r, "發言時間") or "")).zfill(6)            # '70003' → 07:00:03
+        raw = str(pick(r, "說明") or "")
+        kind, ev = news_event(subject, _one_line(raw), roc_to_iso(pick(r, "事實發生日")))
+        detail = _one_line(raw)
+        out.setdefault(code, []).append([
+            d, f"{t[:2]}:{t[2:4]}", subject[:160], str(pick(r, "符合條款") or "").strip() or None, kind, ev,
+            detail[:NEWS_DETAIL] + ("…" if len(detail) > NEWS_DETAIL else "") or None])
+    if rows and not out:
+        raise RuntimeError(f"有 {len(rows)} 筆但解析不出來，欄位：{'、'.join(list(rows[0])[:12])}")
+    return out
+
+
+def update_news(tx, report: SourceReport, out: Path, today: dt.date, codes: list[str]) -> dict[str, int]:
+    wp, ap = out / "news.json", out / "news_all.json"
+    prev_w, prev_a = _read_json(wp) or {}, _read_json(ap) or {}
+    rows: dict[str, dict[tuple, list]] = {}
+
+    def add(code: str, r: list) -> None:
+        rows.setdefault(code, {})[(r[0], r[1], re.sub(r"\s", "", r[2]))] = r
+
+    for prev in (prev_a, prev_w):                                    # 清單有增減時，兩份之間互相搬移
+        for code, rs in (prev.get("rows") or {}).items():
+            for r in rs:
+                add(code, (list(r) + [None] * len(NEWS_COLS))[:len(NEWS_COLS)])
+    as_of = dict(prev_w.get("asOf") or {})
+    first = []
+    for market, url in (("twse", TWSE_NEWS), ("tpex", TPEX_NEWS)):
+        res = report.run(f"{market}_news", lambda u=url: parse_news(tx.get_json(u)),
+                         count=lambda r: sum(len(v) for v in r.values()))
+        if res == {}:                                                # 連假時清單可能是空的，不算失敗
+            report.items[f"{market}_news"].update(ok=True, note="前一日沒有公告")
+        if not res:
+            continue
+        dates = [r[0] for rs in res.values() for r in rs]
+        as_of[market] = max(dates + [as_of.get(market) or ""])
+        first.append(min(dates))
+        for code, rs in res.items():
+            for r in rs:
+                add(code, r)
+    if not as_of:                                                    # 從來沒成功過 → 不寫檔（網頁顯示 N/A）
+        return {}
+    since = (today - dt.timedelta(days=NEWS_DAYS)).isoformat()
+    keep = {c: sorted((r for r in m.values() if r[0] >= since or (r[5] and r[5] >= today.isoformat())),
+                      key=lambda r: (r[0], r[1]), reverse=True) for c, m in rows.items()}
+    started = prev_w.get("since") or min(first, default=today.isoformat())
+    base = {"asOf": as_of, "since": started, "days": NEWS_DAYS}
+    watch = set(codes)
+    return {
+        wp.name: write_json(wp, {**base, "cols": NEWS_COLS, "rows": {c: keep[c] for c in codes if keep.get(c)}}),
+        ap.name: write_json(ap, {**base, "cols": NEWS_COLS[:-1],
+                                 "rows": {c: [r[:-1] for r in rs] for c, rs in sorted(keep.items()) if rs and c not in watch}}),
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 公司事件（證交所、櫃買 OpenAPI，每天抓一次，免 token）→ events.json
+#   exdiv 除權除息預告表：TWT48U_ALL、tpex_exright_prepost
+#   agm   股東常會 / 臨時會日期：t187ap41_L、mopsfin_t187ap41_O
+# 只留今天以後的日期；某個來源失敗時沿用上一份。月營收、財報期限由網頁依規定日期計算（analytics.js）
+# ──────────────────────────────────────────────────────────────────────
+EVENT_SOURCES = {
+    "exdiv": {"twse": f"{TWSE_OPENAPI}/exchangeReport/TWT48U_ALL", "tpex": f"{TPEX_OPENAPI}/tpex_exright_prepost"},
+    "agm": {"twse": f"{TWSE_OPENAPI}/opendata/t187ap41_L", "tpex": f"{TPEX_OPENAPI}/mopsfin_t187ap41_O"},
+}
+
+
+def parse_exdiv(rows: Any) -> dict[str, list[list]]:
+    """→ {代號: [[除權息日, '息'|'權'|'權息', 現金股利或 None（尚未公告）]]}（櫃買欄位名稱官方拼成 ExRrights）"""
+    out: dict[str, list[list]] = {}
+    for r in rows if isinstance(rows, list) else []:
+        code = _code(r)
+        d = roc_to_iso(pick(r, "ExRrightsExDividendDate", "ExRightsExDividendDate", "Date"))
+        kind = str(pick(r, "Exdividend", "ExRrightsExDividend", "ExRightsExDividend") or "").strip().removeprefix("除")
+        if code and d and kind:
+            cash = to_num(pick(r, "CashDividend"))
+            out.setdefault(code, []).append([d, kind, cash if cash else None])
+    if rows and not out:
+        raise RuntimeError(f"有 {len(rows)} 筆但解析不出來，欄位：{'、'.join(list(rows[0])[:12])}")
+    return out
+
+
+def parse_agm(rows: Any) -> dict[str, list[list]]:
+    """→ {代號: [[開會日期, '常會'|'臨時會', 是否改選董監]]}"""
+    out: dict[str, list[list]] = {}
+    rows = [_strip_keys(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    for r in rows:
+        code = _code(r)
+        d = roc_to_iso(pick(r, "開會日期", "MeetingDate", "DateOfMeeting"))
+        if code and d:
+            kind = str(pick(r, "股東常(臨時)會", "股東常（臨時）會", "MeetingType") or "").strip()
+            out.setdefault(code, []).append([d, kind or "股東會", str(pick(r, "是否改選董監") or "").strip() == "是"])
+    if rows and not out:
+        raise RuntimeError(f"有 {len(rows)} 筆但解析不出來，欄位：{'、'.join(list(rows[0])[:12])}")
+    return out
+
+
+def update_events(tx, report: SourceReport, out: Path, today: dt.date) -> dict[str, int]:
+    path = out / "events.json"
+    prev = _read_json(path) or {}
+    data: dict[str, dict] = {}
+    parsers = {"exdiv": parse_exdiv, "agm": parse_agm}
+    for kind, srcs in EVENT_SOURCES.items():
+        for market, url in srcs.items():
+            old = (prev.get(kind) or {}).get(market) or {}
+            entry = old
+            if old.get("asOf") != today.isoformat():                 # 每天一次；失敗的下次執行再試
+                res = report.run(f"{market}_{kind}", lambda u=url, f=parsers[kind]: f(tx.get_json(u)),
+                                 count=lambda r: sum(len(v) for v in r.values()))
+                if res:
+                    entry = {"asOf": today.isoformat(), "rows": res}
+            if entry:
+                rows = {c: sorted(x for x in rs if x[0] >= today.isoformat()) for c, rs in (entry.get("rows") or {}).items()}
+                data.setdefault(kind, {})[market] = {"asOf": entry.get("asOf"), "rows": {c: rs for c, rs in sorted(rows.items()) if rs}}
+    if not data:
+        return {path.name: path.stat().st_size} if path.exists() else {}
+    return {path.name: write_json(path, data)}
+
+
+# ──────────────────────────────────────────────────────────────────────
 # 期貨 / 選擇權（期交所 OpenAPI，每日，免 token）→ 總經列兩張卡片
 #   fut_oi：外資台指期貨淨未平倉（口）；附投信、自營商
 #   pcr：臺指選擇權 Put/Call 未平倉比（%）；附成交量比
@@ -2325,6 +2503,7 @@ def gh_output(**kv: str) -> None:
 
 SKIP_RECENT = dt.timedelta(minutes=10)          # 重複觸發：10 分鐘內剛更新過就不再跑
 WEEKEND_FROM = dt.time(6, 30)                   # 週六這個時間後美股（週五）已收盤、資料都已定案
+WEEKEND_NEWS = dt.time(9, 0)                    # 重大訊息每天清晨公布前一天的清單 → 週末每天這個時間後仍更新一次，否則會漏掉
 
 
 def _last_update(meta: dict) -> dt.datetime | None:
@@ -2336,7 +2515,8 @@ def plan_mode(mode: str, now: dt.datetime, meta: dict | None) -> tuple[str, str]
     """
     排程（smart）在安裝套件前先決定要做什麼 → (模式, 原因)。模式多了 skip：這次什麼都不做、也不部署。
       - 10 分鐘內剛更新過（多個外部排程同時觸發、或重複的排程）→ skip
-      - 週末：週六 06:30 到週一 08:00 台股、美股都休市；週六 06:30 後已更新過一次 → skip
+      - 週末：週六 06:30 到週一 08:00 台股、美股都休市；週六 06:30 後已更新過一次 → skip，
+        但週六、週日 09:00 後各再更新一次（收前一天的重大訊息）
     手動指定模式或 push 一律照做。取不到上一份資料時交給抓取步驟（它會改用快取或不部署）。
     """
     if mode != "smart":
@@ -2352,7 +2532,9 @@ def plan_mode(mode: str, now: dt.datetime, meta: dict | None) -> tuple[str, str]
     weekend_start = dt.datetime.combine(sat, WEEKEND_FROM, tzinfo=TPE)
     weekend_end = dt.datetime.combine(sat + dt.timedelta(days=2), dt.time(8, 0), tzinfo=TPE)
     if weekend_start <= now < weekend_end and decided != "full" and last and last >= weekend_start:
-        return "skip", f"週末休市，{last:%m/%d %H:%M} 已更新過美股週五收盤"
+        news_at = dt.datetime.combine(now.date(), WEEKEND_NEWS, tzinfo=TPE)
+        if wd < 5 or now < news_at or last >= news_at:
+            return "skip", f"週末休市，{last:%m/%d %H:%M} 已更新過美股週五收盤"
     return decided, f"smart → {decided}（上次完整更新 {meta.get('fullAt')}）"
 
 
@@ -2500,6 +2682,8 @@ def main(argv: list[str] | None = None) -> int:
                                        + fetch_derivs(tx, report, out, use_finmind=not quota_hit), out))
     sizes.update(write_macro(out, macro, fetch_bench(tx, report, read_bench(out), today, use_finmind=not quota_hit)))
     sizes.update(update_alerts(tx, report, out, today))         # 注意 / 處置股
+    sizes.update(update_news(tx, report, out, today, watchlist))   # 重大訊息
+    sizes.update(update_events(tx, report, out, today))         # 除權息預告、股東會日期
 
     # 追蹤清單盤中報價（Yahoo）：上市用 .TW、上櫃用 .TWO
     market_of = {r[0]: r[2] for r in stock_list}
@@ -2629,6 +2813,8 @@ def run_macro_only(tx, out: Path, prev: dict, today: dt.date, token: str | None,
     sizes.update(update_sbl(tx, report, out, today, watchlist))         # 借券資料晚上 20:30 / 22:30 才更新
     new_sbl = (_read_json(out / "sbl.json") or {}).get("asOf") != lent
     sizes.update(update_alerts(tx, report, out, today))
+    sizes.update(update_news(tx, report, out, today, watchlist))        # 重大訊息每天清晨公布前一天的清單
+    sizes.update(update_events(tx, report, out, today))
     if (new_holders or new_sbl) and (out / "screen.json").exists():
         sizes["screen.json"] = write_json(out / "screen.json", add_company_cols(
             add_sbl_cols(add_holder_cols(_read_json(out / "screen.json"), out), out), out))

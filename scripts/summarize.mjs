@@ -86,10 +86,12 @@ if (!tables) {
 }
 
 const market = readLocal('market.json');
+const meta = readLocal('meta.json') ?? { generatedAt: new Date().toISOString() };
 const s = summarize({ info, mkt: marketRow(market, code), quote: readLocal('quotes.json')?.rows?.[code] ?? null, tables, asOf: market?.asOf ?? {},
   bench: readLocal('macro.json')?.bench?.tw ?? null, actions: readLocal('actions.json')?.rows?.[code] ?? null,
-  holders: readLocal('holders.json'), sbl: readLocal('sbl.json'), alerts: readLocal('alerts.json'), today: todayTPE() });
-const meta = readLocal('meta.json') ?? { generatedAt: new Date().toISOString() };
+  holders: readLocal('holders.json'), sbl: readLocal('sbl.json'), alerts: readLocal('alerts.json'),
+  news: readLocal(meta.watchlist?.includes(code) ? 'news.json' : 'news_all.json'), events: readLocal('events.json'),
+  market: meta.market ?? null, today: todayTPE() });
 
 if (flag('--prompt')) {
   console.log(buildPrompt(s, meta, readLocal('macro.json')?.items ?? []));
