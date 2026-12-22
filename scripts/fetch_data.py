@@ -1736,12 +1736,12 @@ def update_news(tx, report: SourceReport, out: Path, today: dt.date, codes: list
 # ──────────────────────────────────────────────────────────────────────
 # 公司事件（證交所、櫃買 OpenAPI，每天抓一次，免 token）→ events.json
 #   exdiv 除權除息預告表：TWT48U_ALL、tpex_exright_prepost
-#   agm   股東常會 / 臨時會日期：t187ap41_L、mopsfin_t187ap41_O
+#   agm   股東常會 / 臨時會日期：t187ap41_L、t187ap41_O（櫃買這支沒有 mopsfin_ 前綴）
 # 只留今天以後的日期；某個來源失敗時沿用上一份。月營收、財報期限由網頁依規定日期計算（analytics.js）
 # ──────────────────────────────────────────────────────────────────────
 EVENT_SOURCES = {
     "exdiv": {"twse": f"{TWSE_OPENAPI}/exchangeReport/TWT48U_ALL", "tpex": f"{TPEX_OPENAPI}/tpex_exright_prepost"},
-    "agm": {"twse": f"{TWSE_OPENAPI}/opendata/t187ap41_L", "tpex": f"{TPEX_OPENAPI}/mopsfin_t187ap41_O"},
+    "agm": {"twse": f"{TWSE_OPENAPI}/opendata/t187ap41_L", "tpex": f"{TPEX_OPENAPI}/t187ap41_O"},
 }
 
 

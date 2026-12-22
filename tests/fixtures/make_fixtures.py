@@ -478,8 +478,8 @@ def make(out: Path, today: dt.date, xss: bool) -> None:
     w("v1_opendata_t187ap41_L.json", [
         {"出表日期": roc(last_day), "公司代號": "2330", "公司名稱": "台積電", "股東常(臨時)會": "常會", "開會日期": "1150604", "是否改選董監": "否"},
         {"出表日期": roc(last_day), "公司代號": "2344", "公司名稱": "華邦電", "股東常(臨時)會": "臨時會", "開會日期": roc(nxt[4]), "是否改選董監": "是"}])
-    w("openapi_v1_mopsfin_t187ap41_O.json", [
-        {"Date": roc(last_day), "SecuritiesCompanyCode": "5289", "CompanyName": "宜鼎", "股東常(臨時)會": "常會", "開會日期": "1150610", "是否改選董監": "否"}])
+    w("openapi_v1_t187ap41_O.json", [
+        {"出表日期": roc(last_day), "公司代號": "5289", "公司名稱": "宜鼎", "股東常(臨時)會": "常會", "開會日期": "1150610", "是否改選董監": "否"}])
     # 期交所：三大法人臺股期貨未平倉、臺指選擇權 Put/Call 比（近 20 個交易日）
     w("v1_MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate.json", [
         {"Date": f"{last_day:%Y%m%d}", "ContractCode": "臺股期貨", "Item": who, "OpenInterest(Long)": "0", "OpenInterest(Short)": "0",
