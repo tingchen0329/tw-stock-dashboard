@@ -50,7 +50,7 @@ export function renderFreshness(btn, panel, meta) {
   );
   btn.setAttribute('aria-label', `資料更新於 ${meta.generatedAt}，${ok} 個來源正常，共 ${src.length} 個。按此查看各來源狀態`);
   const ck = meta.checks;
-  panel.replaceChildren(h('table', {},
+  panel.replaceChildren(...[h('table', {},
     h('tbody', {}, src.map(([name, s]) => h('tr', {},
       h('td', {}, s.ok ? '正常' : '失敗'),
       h('td', {}, name),
@@ -62,7 +62,7 @@ export function renderFreshness(btn, panel, meta) {
     h('p', {}, h('b', {}, '資料驗證'), `：${ck.stocks} 檔，${ck.ok} 項通過（跨來源比對與異常值規則）`,
       ck.warn ? `、${ck.warn} 項需確認（${ck.warnStocks} 檔）` : '，沒有需確認的項目', ck.info ? `、${ck.info} 項無法比對` : ''),
     ck.warns?.length ? h('ul', {}, ck.warns.map((w) => h('li', {},
-      h('a', { href: w.market === 'us' ? `#us/${w.code}` : `#${w.code}` }, `${w.code} ${w.name}`), `｜${w.label}：${w.msg}`))) : null) : null);
+      h('a', { href: w.market === 'us' ? `#us/${w.code}` : `#${w.code}` }, `${w.code} ${w.name}`), `｜${w.label}：${w.msg}`))) : null) : null].filter(Boolean));
 }
 
 /* ───────── 追蹤清單 / 總經 ───────── */
@@ -202,13 +202,13 @@ export function renderMacroHistory(host, item, hist, state) {
   const subVals = sub ? hist[sub.key].slice(start) : null;
   const subBox = sub && subVals.filter(F.isNum).length > 1 ? h('div') : null;
   const rowsDesc = dates.map((d, i) => [d, fmt(close[i]), i ? dfmt(delta(close[i], close[i - 1])) : '—']);
-  host.replaceChildren(head,
+  host.replaceChildren(...[head,
     h('div', { class: 'seg', role: 'group', 'aria-label': '期間' }, MACRO_RANGES.map(([k, , label]) =>
       h('button', { type: 'button', 'aria-pressed': String(k === state.range), title: label, on: { click: () => state.onRange(k) } }, k))),
     box, stats,
     subBox ? h('h4', { class: 'mh-sub' }, sub.name) : null, subBox,
     tableView(['日期', item.key === 'fed' ? '利率' : pp || item.key === 'margin' ? '數值' : '收盤', '日漲跌', ...(sub ? [sub.name] : [])],
-      rowsDesc.map((r, i) => (sub ? [...r, F.isNum(subVals[i]) ? sub.fmt(subVals[i]) : 'N/A'] : r)), { label: '每日紀錄（表格）' }));
+      rowsDesc.map((r, i) => (sub ? [...r, F.isNum(subVals[i]) ? sub.fmt(subVals[i]) : 'N/A'] : r)), { label: '每日紀錄（表格）' })].filter(Boolean));
   const ch = lineChart(box);
   ch.update({
     dates, series: [{ name: item.label, values: close, color: 'var(--s1)', endLabel: true }],

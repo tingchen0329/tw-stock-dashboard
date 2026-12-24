@@ -32,6 +32,11 @@ export default [
       'valid-typeof': 'error',
       'array-callback-return': 'error',
       eqeqeq: ['error', 'always', { null: 'ignore' }],
+      // replaceChildren(null) / append(null) 會在畫面上印出「null」：先用陣列 .filter(Boolean) 濾掉
+      'no-restricted-syntax': ['error', {
+        selector: "CallExpression[callee.property.name=/^(replaceChildren|append|prepend)$/] > ConditionalExpression.arguments > Literal[raw='null']",
+        message: '條件式可能是 null，會在畫面上印出「null」；請改成 ...[…].filter(Boolean)',
+      }],
     },
   },
 ];

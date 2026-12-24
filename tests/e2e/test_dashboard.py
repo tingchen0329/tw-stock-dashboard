@@ -204,6 +204,7 @@ class Dashboard(unittest.TestCase):
         dlg.locator(".chart svg").wait_for()
         self.assertIn("S&P 500｜歷史紀錄", dlg.inner_text())
         self.assertIn("區間最高", dlg.inner_text())
+        self.assertNotIn("null", dlg.inner_text())                         # 沒有附帶序列的項目：不可印出「null」
         dlg.get_by_role("button", name="1Y").click()
         self.assertEqual(dlg.get_by_role("button", name="1Y").get_attribute("aria-pressed"), "true")
         dlg.locator("summary", has_text="每日紀錄").click()
