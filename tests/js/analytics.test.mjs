@@ -122,7 +122,15 @@ test('價格優先序：盤中價較新時用盤中價，否則用官方收盤',
   near(b.price.changePct, (10 / 990) * 100);
 });
 
-test('漲跌為 0 不是缺資料（舊版把 0 當 falsy 不顯示）', () => {
+test('本益比、上櫃法人各用自己的資料日期（和股價更新時間不同）；舊資料沒有這些日期時用行情日期', () => {
+  const sum = (market, asOf) => A.summarize({ info: { code: '1', name: 'x', market }, mkt: { close: 50, change: 1, pe: 10, pb: 1, foreign: 5 }, asOf });
+  assert.equal(sum('twse', { twse: '2026-12-24', twsePe: '2026-12-23' }).valuation.asOf, '2026-12-23');
+  assert.equal(sum('tpex', { tpex: '2026-12-24', tpexPe: '2026-12-22' }).valuation.asOf, '2026-12-22');
+  assert.equal(sum('tpex', { tpex: '2026-12-24', tpexInst: '2026-12-23' }).instToday.date, '2026-12-23');
+  assert.equal(sum('twse', { twse: '2026-12-24' }).valuation.asOf, '2026-12-24');
+});
+
+test('漲跌為 0 不是缺資料（0 不可當成 falsy 而不顯示）', () => {
   const s = A.summarize({ info: { code: '1', name: 'x', market: 'twse' }, mkt: { close: 50, change: 0 }, asOf: {} });
   assert.equal(s.price.change, 0);
   assert.equal(s.price.changePct, 0);
@@ -202,37 +210,35 @@ test('同業排名與內部人彙總', async () => {
   assert.equal(x.recent[0].date, '2026-10-01');
 });
 
-test('集保：散戶（10 張以下）週變化與籌碼集中度；舊資料（沒有 p10 欄）不出錯', async () => {
+test('集保：散戶（10 張以下）週變化與籌碼集中度', async () => {
   const { holderStats, concentration } = await import('../../assets/js/analytics.js');
   const cols = ['date', 'p1000', 'p400', 'n1000', 'holders', 'p10'];
   const hs = holderStats({ cols, rows: { 2330: [['2026-11-13', 80, 88, 10, 1000, 12.0], ['2026-11-20', 80.4, 88.2, 11, 990, 11.8]] } }, '2330');
   assert.ok(Math.abs(hs.p10Chg - -0.2) < 1e-9);
   assert.equal(hs.signal.key, 'concentrate');
   assert.deepEqual(hs.series.p10, [12.0, 11.8]);
-  // 第一週寫入 p10、前一週是舊格式（5 欄）→ 沒有散戶變化、沒有訊號
-  const mixed = holderStats({ cols, rows: { 2330: [['2026-11-13', 80, 88, 10, 1000], ['2026-11-20', 80.4, 88.2, 11, 990, 11.8]] } }, '2330');
-  assert.equal(mixed.p10, 11.8);
-  assert.equal(mixed.p10Chg, null);
-  assert.equal(mixed.signal, null);
+  // 只有一週資料（剛加入追蹤）→ 有持股比例，但沒有週變化、沒有訊號
+  const first = holderStats({ cols, rows: { 2330: [['2026-11-20', 80.4, 88.2, 11, 990, 11.8]] } }, '2330');
+  assert.equal(first.p10, 11.8);
+  assert.equal(first.p10Chg, null);
+  assert.equal(first.signal, null);
   assert.equal(concentration(-0.3, 0.2).key, 'disperse');
   assert.equal(concentration(0.03, -0.03).key, 'flat');                 // 變化太小視為持平
   assert.equal(concentration(0.3, 0.2).key, 'flat');                    // 同向不判定
 });
 
-test('借券賣出餘額 v2 格式（共用日期、餘額序列、最新一列）與舊格式結果相同', async () => {
+test('借券賣出餘額：由共用日期、餘額序列、最新一列算出 1 / 5 / 20 日變化', async () => {
   const { sblStats } = await import('../../assets/js/analytics.js');
   const cols = ['date', 'bal', 'prev', 'sell', 'ret', 'short'];
   const dates = Array.from({ length: 25 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
   const bal = dates.map((_, i) => 1000 + i * 10);
-  const old = { cols, rows: { 2330: dates.map((d, i) => [d, bal[i], i ? bal[i - 1] : null, 5, 3, 9]) } };
-  const v2 = { format: 2, cols, dates, bal: { 2330: bal }, last: { 2330: [dates[24], bal[24], bal[23], 5, 3, 9] } };
-  const a = sblStats(old, '2330');
-  const b = sblStats(v2, '2330');
-  for (const k of ['bal', 'chg1', 'chg5', 'chg20', 'sell', 'ret', 'short', 'n', 'date']) assert.equal(b[k], a[k], k);
-  assert.deepEqual(b.series.bal, a.series.bal);
-  assert.equal(b.chg20, 200);
-  assert.equal(sblStats(v2, '9999'), null);
+  const sbl = { cols, dates, bal: { 2330: bal }, last: { 2330: [dates[24], bal[24], bal[23], 5, 3, 9] } };
+  const s = sblStats(sbl, '2330');
+  assert.deepEqual([s.date, s.bal, s.chg1, s.chg5, s.chg20], ['2026-11-25', 1240, 10, 50, 200]);
+  assert.deepEqual([s.sell, s.ret, s.short, s.n], [5, 3, 9, 25]);
+  assert.deepEqual(s.series, { dates, bal });
+  assert.equal(sblStats(sbl, '9999'), null);
   // 某幾天沒有資料（null）：跳過
-  const gap = { ...v2, bal: { 2330: bal.map((x, i) => (i === 10 ? null : x)) } };
+  const gap = { ...sbl, bal: { 2330: bal.map((x, i) => (i === 10 ? null : x)) } };
   assert.equal(sblStats(gap, '2330').n, 24);
 });

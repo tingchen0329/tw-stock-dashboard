@@ -184,7 +184,7 @@ def features(paths: list[list[float]], close: list[float], t: int, horizon: int 
     real = close[t + horizon] / last - 1
     vols = [v for v in (_std(_logrets([last] + p)) for p in paths) if v is not None]
     hist = close[t - HIST_VOL:t + 1]
-    r4 = lambda v: None if v is None else round(v, 6)  # noqa: E731
+    r4 = lambda v: None if v is None else round(v, 6)
     return {
         "last": round(last, 4),
         "p5": r4(sum(p[short - 1] / last - 1 for p in paths) / len(paths)),
@@ -273,7 +273,7 @@ def spread(score, real, share: float = TOP_SHARE) -> float | None:
 
 def metrics(rows: list[dict], paths: int = PATHS) -> dict:
     """一個模型、一個市場的所有預測 → 成績（paths：每筆預測的路徑數，決定區間涵蓋率的理想值）"""
-    col = lambda name, rs=rows: [r[name] for r in rs]  # noqa: E731
+    col = lambda name, rs=rows: [r[name] for r in rs]
     by_k: dict[int, list[dict]] = {}
     for r in rows:
         by_k.setdefault(r["k"], []).append(r)
@@ -454,7 +454,7 @@ def _load_model(name: str, kronos_dir: str, device: str, random_weights: bool):
             api = HfApi()
             info["sha"] = api.model_info(spec["repo"], revision=spec["revision"]).sha
             info["tokenizerSha"] = api.model_info(spec["tokenizer"], revision=spec["tokenizerRevision"]).sha
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             log(f"查不到權重版本：{str(e)[:100]}")
     tok.eval()
     model.eval()
@@ -571,8 +571,8 @@ def merge_parts(parts: list[dict], plan: dict, kline_meta: dict | None = None) -
 
 
 def summary_md(ev: dict) -> str:
-    pct = lambda v: "N/A" if v is None else f"{v:.0%}"  # noqa: E731
-    num = lambda v, d=3: "N/A" if v is None else f"{v:+.{d}f}"  # noqa: E731
+    pct = lambda v: "N/A" if v is None else f"{v:.0%}"
+    num = lambda v, d=3: "N/A" if v is None else f"{v:+.{d}f}"
     out = [f"## Kronos 回溯驗證（{ev['generatedAt']}）", ""]
     if ev.get("synthetic") or ev.get("randomWeights"):
         out += ["> ⚠️ 這是測試結果（合成預測或隨機權重），不是真正的模型成績。", ""]
@@ -592,7 +592,7 @@ def summary_md(ev: dict) -> str:
                    + f" | 一律看漲 {pct(b['upShare20'])}、動能 {pct(b['momHit20'])} |")
         out.append("| RankIC 平均（t 值） | " + " | ".join(f"{num(r['ic']['mean'])}（{r['ic']['t']}）" for r in R)
                    + f" | 動能 {num(b['momIc']['mean'])}（{b['momIc']['t']}） |")
-        pc1 = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
+        pc1 = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"
         out.append("| 前 20% − 後 20%（每期平均） | " + " | ".join(pc1(r["spread"]["mean"]) for r in R)
                    + f" | 動能 {pc1(b['momSpread']['mean'])} |")
         out.append("| 落在路徑範圍內 | " + " | ".join(pct(r["cover"]) for r in R) + f" | 理想 {pct(b['ideal'])} |")
@@ -613,7 +613,7 @@ def cmd_merge(a) -> int:
     for f in a.parts:
         try:
             parts.append(json.loads(Path(f).read_text("utf-8")))
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             log(f"略過 {f}：{e}")
     if not parts:
         log("沒有任何結果")
@@ -646,10 +646,10 @@ def cmd_attach(a) -> int:
     if not meta_f.exists():
         log("沒有 meta.json，略過")
         return 0
-    read = lambda p: json.loads(p.read_text("utf-8")) if p.exists() else None  # noqa: E731
+    read = lambda p: json.loads(p.read_text("utf-8")) if p.exists() else None
     cur = _safe_read(out / EVAL_FILE, read)
     new = _safe_read(Path(a.src) / EVAL_FILE, read) if a.src else None
-    ok = lambda e: (isinstance(e, dict) and e.get("schema") == 1 and isinstance(e.get("results"), dict)  # noqa: E731
+    ok = lambda e: (isinstance(e, dict) and e.get("schema") == 1 and isinstance(e.get("results"), dict)
                     and (a.allow_test or not (e.get("synthetic") or e.get("randomWeights"))))
     pick = max((e for e in (cur, new) if ok(e)), key=lambda e: e.get("generatedAt", ""), default=None)
     meta = json.loads(meta_f.read_text("utf-8"))
@@ -675,7 +675,7 @@ def cmd_attach(a) -> int:
 def _safe_read(p: Path, read):
     try:
         return read(p)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         log(f"讀不到 {p}：{e}")
         return None
 

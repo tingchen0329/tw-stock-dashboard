@@ -394,8 +394,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; color:
 .kline-credit { font-size: 11px; margin: 4px 0 0; }
 @media (max-width: 640px) { .kline { height: 300px; } }
 
-/* ── 千張大戶、回測（v7.1）────────────────────────── */
-.btn.ghost { background: transparent; }
+/* ── 千張大戶、回測────────────────────────── */
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
 .link { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
 .link:hover b { text-decoration: underline; }
@@ -412,7 +411,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; color:
 .bt-caveats summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .bt-caveats li { margin: 4px 0; }
 
-/* ── 注意 / 處置、借券（v7.3）──────────────────────────── */
+/* ── 注意 / 處置、借券──────────────────────────── */
 .alert-box { margin: 10px 0; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--hair); border-left: 4px solid var(--warn); background: var(--surface); font-size: 14px; }
 .alert-box.disposal { border-left-color: var(--bad); }
 .alert-box p { margin: 2px 0; }

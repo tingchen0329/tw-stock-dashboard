@@ -97,7 +97,7 @@ function inline(text) {
   return parts;
 }
 
-export function renderMarkdown(md) {
+function renderMarkdown(md) {
   return parseMarkdown(md).map((b) => {
     if (b.type === 'h') return h(`h${b.level + 2 > 6 ? 6 : b.level + 2}`, {}, inline(b.text));
     if (b.type === 'hr') return h('hr');

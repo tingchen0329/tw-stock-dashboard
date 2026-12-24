@@ -5,7 +5,7 @@
 用途：
   * 單元 / 端對端測試（tests/）
   * 本機離線預覽：scripts/preview.sh
-  * 效能測試（tests/bench/）：資料量與真實市場同級（上市約 1,000 檔、上櫃約 800 檔）
+  * 資料量與真實市場同級（上市約 1,000 檔、上櫃約 800 檔）
 
 所有數字由固定亂數種子產生 → 每次執行結果完全一樣，測試可重現。
 網頁讀到 meta.demo=true 時會顯示「示範資料」橫幅，避免誤認為真實價格。
@@ -59,7 +59,7 @@ def walk(rng: random.Random, base: float, n: int, drift: float = 0.0004, vol: fl
 
 def make(out: Path, today: dt.date, xss: bool) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    w = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False), "utf-8")  # noqa: E731
+    w = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False), "utf-8")
     rng = random.Random(20261019)
 
     # ── 市場清單：追蹤清單 + 填充股票（讓檔案大小接近真實市場）──
@@ -136,8 +136,16 @@ def make(out: Path, today: dt.date, xss: bool) -> None:
                            "ForeignInvestorsIncludeMainlandAreaInvestors-Difference": str(f_net),
                            "SecuritiesInvestmentTrustCompanies-Difference": str(t_net),
                            "Dealers-Difference": str(d_net), "TotalDifference": str(f_net + t_net + d_net)})
-    w("v1_exchangeReport_STOCK_DAY_ALL.json", twse_q)
-    w("v1_exchangeReport_BWIBBU_ALL.json", twse_v)
+    # 證交所網站（當天資料）：行情是 CSV、本益比是 fields + data；OpenAPI 同名資料晚一個交易日，只當備援
+    zh = {"Date": "日期", "Code": "證券代號", "Name": "證券名稱", "TradeVolume": "成交股數", "TradeValue": "成交金額", "OpeningPrice": "開盤價",
+          "HighestPrice": "最高價", "LowestPrice": "最低價", "ClosingPrice": "收盤價", "Change": "漲跌價差", "Transaction": "成交筆數"}
+    csv_rows = [list(zh.values())] + [[f'"{r[k]}"' for k in zh] for r in twse_q]
+    (out / "rwd_zh_afterTrading_STOCK_DAY_ALL").write_text("\r\n".join(",".join(r) for r in csv_rows) + "\r\n", "utf-8")
+    w("rwd_zh_afterTrading_BWIBBU_d.json", {
+        "stat": "OK", "date": f"{last_day:%Y%m%d}", "fields": ["證券代號", "證券名稱", "收盤價", "殖利率(%)", "股利年度", "本益比", "股價淨值比", "財報年/季"],
+        "data": [[r["Code"], r["Name"], "0", r["DividendYield"], 114, r["PEratio"] or "-", r["PBratio"], "115/2"] for r in twse_v]})
+    w("v1_exchangeReport_STOCK_DAY_ALL.json", [{**r, "Date": roc(days[-2])} for r in twse_q])
+    w("v1_exchangeReport_BWIBBU_ALL.json", [{**r, "Date": roc(days[-2])} for r in twse_v])
     w("openapi_v1_tpex_mainboard_quotes.json", tpex_q)
     w("openapi_v1_tpex_mainboard_peratio_analysis.json", tpex_v)
     w("openapi_v1_tpex_3insti_daily_trading.json", tpex_i)
@@ -341,16 +349,19 @@ def make(out: Path, today: dt.date, xss: bool) -> None:
         w(f"v1_opendata_t187ap06_L_{k}.json", incs["twse"] if k == "ci" else [])
         w(f"openapi_v1_mopsfin_t187ap06_O_{k}.json", incs["tpex"] if k == "ci" else [])
 
-    # 證交所休市日（含兩筆「有開盤」的說明列，應被排除）
+    # 證交所休市日（含兩筆「有開盤」的說明列，應被排除）：網站版可指定年份、OpenAPI 只給一個年度
+    holidays = [
+        ("國慶日", "2026-10-09", "五", "依規定放假1日"),
+        ("臺灣光復暨金門古寧頭大捷紀念日", "2026-10-26", "一", "補假1日"),
+        ("行憲紀念日", "2026-12-25", "五", "依規定放假1日"),
+        ("中華民國開國紀念日", "2027-01-01", "五", "依規定放假1日"),
+        ("國曆新年開始交易日", "2027-01-04", "一", "國曆新年開始交易"),
+        ("農曆春節前最後交易日", "2027-02-03", "三", "農曆春節前最後交易日"),
+        ("農曆除夕", "2027-02-05", "五", "")]
+    w("rwd_zh_holidaySchedule_holidaySchedule.json", {
+        "stat": "OK", "fields": ["日期", "名稱", "說明"], "data": [[d, n, desc] for n, d, _, desc in holidays]})
     w("v1_holidaySchedule_holidaySchedule.json", [
-        {"Name": n, "Date": roc(dt.date.fromisoformat(d)), "Weekday": wd, "Description": desc}
-        for n, d, wd, desc in [
-            ("國慶日", "2026-10-09", "五", "依規定放假1日"),
-            ("臺灣光復暨金門古寧頭大捷紀念日", "2026-10-26", "一", "補假1日"),
-            ("中華民國開國紀念日", "2027-01-01", "五", "依規定放假1日"),
-            ("國曆新年開始交易日", "2027-01-04", "一", "國曆新年開始交易"),
-            ("農曆春節前最後交易日", "2027-02-03", "三", "農曆春節前最後交易日"),
-            ("農曆除夕", "2027-02-05", "五", "")]])
+        {"Name": n, "Date": roc(dt.date.fromisoformat(d)), "Weekday": wd, "Description": desc} for n, d, wd, desc in holidays])
     # FinMind 備援：TaiwanFuturesDaily（position = 日盤、after_market = 夜盤）
     txs = walk(random.Random("TXN"), 26000, 250, 0.0003, 0.01)
     tx_hist = [{"date": str(d), "futures_id": "TX", "contract_date": "202611", "open": 0, "max": 0, "min": 0,
@@ -434,7 +445,7 @@ def make(out: Path, today: dt.date, xss: bool) -> None:
     # 注意 / 處置（證交所、櫃買 OpenAPI 格式）：聯發科處置中、華邦電今天被注意、宜鼎（上櫃）可能被處置；
     # 另有權證（6 碼）與空白列，網頁不應顯示
     nxt = [d for d in trading_days(last_day + dt.timedelta(days=10), 30) if d > last_day][:5]
-    rs = lambda d: f"{d.year - 1911}/{d:%m/%d}"  # noqa: E731
+    rs = lambda d: f"{d.year - 1911}/{d:%m/%d}"
     w("v1_announcement_punish.json", [
         {"Number": "1", "Date": roc(last_day), "Code": "2454", "Name": "聯發科", "NumberOfAnnouncement": "1",
          "ReasonsOfDisposition": "連續三次", "DispositionPeriod": f"{rs(nxt[0])}～{rs(nxt[-1])}", "DispositionMeasures": "第一次處置",

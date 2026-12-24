@@ -94,8 +94,9 @@ jobs:
           key: kronos-eval-${{ github.run_id }}
           restore-keys: kronos-eval-
 
+      # 只在推送程式碼時測試：定時更新資料時程式沒變，不必每次重測（也避免 PyPI 暫時故障讓資料更新失敗）
       - name: Unit tests
-        if: steps.plan.outputs.mode != 'skip'
+        if: github.event_name == 'push'
         run: |
           pip install -q -r tests/requirements.txt   # TA-Lib（指標驗證）、Hypothesis（性質測試）
           python -m unittest discover -s tests/py

@@ -67,7 +67,7 @@ function columns(watch) {
 
 const sp = (v, dp = 1) => (F.isNum(v) ? h('span', { class: `num ${F.dir(v)}` }, F.pct(v, dp, true)) : h('span', { class: 'muted' }, F.NA));
 
-export const BT_MAX = [[null, '全部'], [5, '前 5 檔'], [10, '前 10 檔'], [20, '前 20 檔']];
+const BT_MAX = [[null, '全部'], [5, '前 5 檔'], [10, '前 10 檔'], [20, '前 20 檔']];
 
 /*
  * 試過幾組門檻（Deflated Sharpe Ratio 用）：每組「條件 + 最多持有檔數」記一次它的超額報酬夏普值，
@@ -161,7 +161,7 @@ function overfitView(panel, r, presetKey, presetLabel, sig, onReset) {
  * @param {(n:number|null)=>void} [o.onMaxN]
  * @returns {{el:HTMLElement, chart:object|null}}
  */
-export function backtestView(panel, crit, presetLabel, onPick, { maxN = null, rank = null, onMaxN = null, presetKey = 'growth', onResetTrials = null } = {}) {
+function backtestView(panel, crit, presetLabel, onPick, { maxN = null, rank = null, onMaxN = null, presetKey = 'growth', onResetTrials = null } = {}) {
   const r = runBacktest(panel, crit, { maxN, rank });
   if (!r) return { el: h('p', { class: 'note' }, '回測資料不足（需要至少兩個月的大盤與個股資料）。'), chart: null };
   const { strat: S, univ: U, bench: B } = r.stats;

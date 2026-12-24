@@ -13,7 +13,7 @@ import { isNum, daysBefore } from './format.js';
 import { closedReason, nextOpen } from './market.js';
 
 /** 事件最多往後看幾天（年報期限最遠約 3 個月） */
-export const EVENT_HORIZON = 120;
+const EVENT_HORIZON = 120;
 /** 月營收可延到 15 日的非金融業（子公司是產險 / 壽險）：三商、和泰車（證交所 2026 年起） */
 const INSURANCE_PARENTS = new Set(['2905', '2207']);
 

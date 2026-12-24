@@ -478,12 +478,14 @@ Skill 檔案取自 FinMind 官方 repo（Apache-2.0，見 `.claude/commands/finm
 python -m unittest discover -s tests/py
 node --test "tests/js/*.test.mjs"
 python tests/e2e/test_dashboard.py   # 需 pip install playwright && playwright install chromium
-python tests/bench/run_bench.py      # 新舊版效能比較
+./scripts/lint.sh                    # 沒用到的程式碼、常見錯誤（需 pip install ruff vulture）
+./tests/stress/flaky.sh              # 找不穩定的測試（換日期、時區、高負載）
+python tests/stress/fault_inject.py  # 逐一弄壞資料來源，確認不會當機、不會弄丟資料
 ```
 
 ## 版本控制
 
-- 每個版本一個 tag：`v5.1.0`（舊版單檔）、`v6.0.0`（本版）。變更記錄見 [CHANGELOG.md](CHANGELOG.md)
+- 每個版本一個 tag：`v5.1.0`（舊版單檔）、`v6.0.0`（改版）。變更記錄見 [CHANGELOG.md](CHANGELOG.md)
 - **回到舊版**：`git checkout v5.1.0 -- index.html` 或在 GitHub 的 Releases / Tags 下載
 - **建議流程**：開分支 → push 後 CI 自動跑測試（`.github/workflows/ci.yml`）→ 開 PR → 合併到 main → 自動部署
 - **改壞了**：`git revert <commit>` 後 push，網站會自動回復
@@ -522,10 +524,11 @@ scripts/summarize.mjs         終端機版個股摘要
 scripts/export_kline.mjs      還原日 K 匯出（Kronos 驗證的輸入）
 scripts/kronos_eval.py        Kronos 回溯驗證（GitHub Actions 手動執行）
 scripts/preview.sh            本機預覽
-tests/                        py / js / e2e / bench / fixtures（合成資料產生器）
+scripts/lint.sh               檢查沒用到的程式碼與常見錯誤
+tests/                        py / js / e2e / stress（壓力測試）/ fixtures（合成資料產生器）
 .github/workflows/            deploy.yml（排程 + 部署）、ci.yml（PR 測試）、kronos-eval.yml（Kronos 驗證，手動）
-.claude/                      FinMind skill、tw-stock-report skill
-docs/                         SETUP、PERFORMANCE、截圖
+.claude/                      Skill：FinMind、tw-stock-report、weekly-maintenance（每週維護流程）
+docs/                         SETUP、SCHEDULER、AI、KRONOS、RESEARCH、截圖
 ```
 
 ## 已知限制
@@ -537,7 +540,7 @@ docs/                         SETUP、PERFORMANCE、截圖
 - 美股河流圖的本益比由「收盤 ÷ 已公布 45 天以上的近四季 EPS」推算，與券商數字可能略有差異；美股選股的第四季財報由全年減前三季推算
 - 美股選股只涵蓋 S&P 500 成分股與美股追蹤清單；SEC 沒有財報的公司（外國公司、ETF）顯示 N/A
 - 公開 repo 60 天沒有 commit，GitHub 會停用排程（見 SETUP 疑難排解）
-- 千張大戶：集保每週只公布最新一週，本站從開始抓取的那週起自己累積，滿 3 週才有趨勢圖（散戶比例自 v7.2 起累積）；擔保維持率資料自 2026-08-03 起
+- 千張大戶：集保每週只公布最新一週，本站從開始抓取的那週起自己累積，滿 3 週才有趨勢圖；擔保維持率資料自 2026-08-03 起
 - 條件回測的股票池是「現在的」追蹤清單（倖存者 / 選擇偏差，報酬通常高估），期間約 2 年；看「策略 vs 清單等權」與「策略贏過幾 % 的隨機選股」比看絕對報酬有意義。反覆調門檻直到回測好看，本身就是過度擬合
 
 - Kronos 驗證只有約 12 個時間點（約一年），樣本小；判讀門檻刻意保守。Kronos 原始碼與模型權重為 MIT 授權（shiyu-coder/Kronos、NeoQuasar/Kronos-*）

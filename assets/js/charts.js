@@ -123,7 +123,7 @@ export function lineChart(host) {
     // 參考線（例如擔保維持率 130% 追繳線）：o.refs = [{ value, label, color }]，座標範圍會包含它
     (o.refs || []).forEach((r) => scan([r.value]));
     const pad = (hi - lo) * 0.05 || 1;
-    // 股價不會是負的：資料全為正時，留白不可把座標推到 0 以下（舊版河流圖出現 -2,000 的刻度）
+    // 股價不會是負的：資料全為正時，留白不可把座標推到 0 以下
     const ticks = niceTicks(lo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi + pad, 5);
     const y0 = ticks[0];
     const y1 = ticks[ticks.length - 1];

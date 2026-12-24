@@ -11,6 +11,7 @@
   * token 不會出現在網站檔案中
 
 執行：python tests/e2e/test_dashboard.py   （需要 pip install playwright && playwright install chromium）
+      E2E_NOW=2027-01-01T00:05:00+08:00 python tests/e2e/test_dashboard.py   （指定「現在」，找只在某些日期失敗的測試）
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -77,6 +79,7 @@ class Dashboard(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
         cls.httpd.shutdown()
+        cls.httpd.server_close()
         cls.tmp.cleanup()
 
     def setUp(self):
@@ -88,6 +91,8 @@ class Dashboard(unittest.TestCase):
         self.page.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
         self.page.on("request", lambda r: self.hosts.add(urlparse(r.url).hostname or ""))
         self.page.route("https://api.finmindtrade.com/**", self._fake_finmind)
+        if os.environ.get("E2E_NOW"):          # 指定瀏覽器的「現在」：找出只在某些日期失敗的測試（例 2027-01-01T00:05:00+08:00）
+            self.page.clock.install(time=os.environ["E2E_NOW"])
 
     def tearDown(self):
         self.ctx.close()
@@ -117,6 +122,18 @@ class Dashboard(unittest.TestCase):
         """等畫面真的換成這檔（hash 改變後，hashchange 處理是非同步的）"""
         # 用 locator 等待而非 wait_for_function：後者輪詢時需要 eval，會被網頁的 CSP 擋下（CSP 生效的證明）
         self.page.locator(".stock-head h2").filter(has_text=code).wait_for()
+
+    def wait_until(self, cond, timeout=10):
+        """等到條件成立（比固定等幾毫秒可靠：機器慢的時候不會誤判失敗，快的時候也不用白等）"""
+        end = time.monotonic() + timeout
+        while not cond():
+            self.assertLess(time.monotonic(), end, "等待逾時")
+            self.page.wait_for_timeout(50)
+
+    def wait_trials(self, n):
+        """回測的門檻要停 1.5 秒才會記錄：等到這台瀏覽器真的存了 n 組"""
+        js = "Object.values(JSON.parse(localStorage.getItem('tw-stock-bt-trials-v1') || '{}')).reduce((a, t) => Math.max(a, Object.keys(t).length), 0)"
+        self.wait_until(lambda: self.page.evaluate(js) == n)
 
     # ── 測試 ──
     def test_initial_load_watchlist_stock(self):
@@ -277,6 +294,38 @@ class Dashboard(unittest.TestCase):
         news.wait_for()
         self.assertEqual(self.page.locator(".news-list details").count(), 0)
 
+    def test_back_button_and_bad_urls(self):
+        """上一頁回首頁、壞掉的網址、不像代號的內容：都要有正常的畫面"""
+        self.page.goto(self.base)
+        self.page.locator(".overview").wait_for()
+        self.page.locator('#watchlist .chip[data-code="2330"]').click()
+        self.wait_stock("2330")
+        self.page.go_back()                                                      # 網址變回沒有 #
+        self.page.locator("h2", has_text="追蹤清單總覽").wait_for()
+        self.page.goto(self.base + "#%E0%A4%A")                                  # 被截斷的網址編碼
+        self.page.locator("h2", has_text="追蹤清單總覽").wait_for()
+        self.hosts.clear()
+        self.page.goto(self.base + "#abc")
+        self.page.locator(".banner", has_text="找不到「abc」").wait_for()
+        self.assertNotIn("api.finmindtrade.com", self.hosts)                     # 不浪費 FinMind 免費額度
+        self.assertEqual(self.errors, [])
+
+    def test_slow_file_falls_back_instead_of_loading_forever(self):
+        """個股檔一直沒回應 → 逾時後改用 FinMind 即時查詢，不會停在「載入中」"""
+        self.page.clock.install()
+        self.page.route("**/data/stock/2330.json*", lambda r: None)              # 永遠不回應
+        self.page.goto(self.base + "#2330")
+        self.page.locator(".completeness summary", has_text="載入中").first.wait_for()
+        self.page.clock.run_for(15_000)
+        self.page.locator(".stock-head", has_text="FinMind 即時查詢").wait_for()
+        self.page.unroute_all(behavior="ignoreErrors")
+
+    def test_page_error_shows_message(self):
+        """某頁的資料格式壞掉 → 顯示說明，不是空白或一直載入中"""
+        self.page.route("**/data/us/stock/NVDA.json*", lambda r: r.fulfill(status=200, content_type="application/json", body="null"))
+        self.page.goto(self.base + "#us/NVDA")
+        self.page.locator("#stock .banner", has_text="這個頁面發生錯誤").wait_for()
+
     def test_screener_backtest(self):
         self.page.goto(self.base + "#screen")
         bt = self.page.locator(".backtest")
@@ -312,10 +361,10 @@ class Dashboard(unittest.TestCase):
         self.assertIn("Deflated Sharpe Ratio", of.inner_text())
         of.get_by_role("button", name="重新計算組數").click()
         self.assertRegex(self.page.locator(".bt-dsr").inner_text(), r"試過 1 組")
-        self.page.wait_for_timeout(1700)
+        self.wait_trials(1)
         self.page.get_by_label("營業利益率 ≥").fill("8")
         self.assertRegex(self.page.locator(".bt-dsr").inner_text(), r"試過 2 組")
-        self.page.wait_for_timeout(1700)
+        self.wait_trials(2)
         self.page.get_by_label("營業利益率 ≥").fill("5")                     # 回到試過的那組：不重複計算
         self.assertRegex(self.page.locator(".bt-dsr").inner_text(), r"試過 2 組")
         self.page.get_by_role("button", name="殖利率型").click()
@@ -355,15 +404,22 @@ class Dashboard(unittest.TestCase):
         self.open("#9999")
         self.page.locator("#search").fill("9999")
         self.page.wait_for_selector("#results li")
-        self.page.wait_for_timeout(200)
+        # 等瀏覽器處理完一次「圖片載入失敗」：真的有 <img onerror> 的話，這時已經觸發
+        self.page.evaluate("new Promise((ok) => { const i = new Image(); i.onerror = () => setTimeout(ok); i.src = 'data:,'; })")
         self.assertIsNone(self.page.evaluate("window.__xss"))
         self.assertEqual(self.page.locator("#results img, .stock-head img").count(), 0)
         self.assertIn("<img", self.title())            # 名稱以純文字顯示
 
     def test_rapid_switch_shows_last_selected(self):
         self.open("#2330")
-        self.page.evaluate("location.hash = '#6669'; location.hash = '#5289'")
-        self.page.wait_for_timeout(800)
+        slow = []                              # 先切的 6669 故意回應得比較慢
+        self.page.route("**/data/stock/6669.json*", lambda route: slow.append(route))
+        self.page.evaluate("location.hash = '#6669'")
+        self.wait_until(lambda: slow)
+        self.page.evaluate("location.hash = '#5289'")
+        self.wait_stock("5289")
+        slow[0].continue_()                    # 5289 已經顯示，6669 才回應
+        self.page.wait_for_load_state("networkidle")
         self.assertIn("5289", self.title())
 
     def test_excel_download_opens(self):
@@ -507,14 +563,13 @@ class Dashboard(unittest.TestCase):
         self.page.locator("#search").press("Enter")
         self.page.wait_for_url("**#us/TSLA")
         self.page.get_by_role("link", name="Finviz ↗").wait_for()
-        self.page.wait_for_timeout(300)
-        self.errors.clear()          # TSLA 沒有資料檔：瀏覽器記錄的 404 是預期的
         # 回台股：台股追蹤列與台股搜尋恢復
         self.page.get_by_role("link", name="台股").click()
         self.page.locator("#watchlist").wait_for(state="visible")
         self.assertFalse(self.page.locator("#banners .us-notice").is_visible())
         self.assertIn("2330", self.page.locator("#search").get_attribute("placeholder"))
-        self.assertEqual(self.errors, [])
+        # TSLA 沒有資料檔：瀏覽器記錄的 404 是預期的（出現的時間不固定，所以最後一起排除）
+        self.assertEqual([e for e in self.errors if "status of 404" not in e], [])
 
     def test_kronos_report(self):
         self.page.goto(self.base + "#overview")
@@ -608,7 +663,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(calls[0]["code"], "2330")
         # 已有報告：再按只捲到報告，不重複呼叫
         self.page.locator(".stock-head").get_by_role("button", name="產生 AI 報告").click()
-        self.page.wait_for_timeout(300)
+        self.page.wait_for_load_state("networkidle")
         self.assertEqual(len(calls), 1)
 
     def test_market_closed_banner_uses_holiday_schedule(self):

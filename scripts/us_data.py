@@ -318,7 +318,7 @@ def fetch_insider(tx, cik: int, prev: dict | None, today: dt.date) -> dict:
         raw = doc.split("/", 1)[1] if doc.startswith("xsl") and "/" in doc else doc
         try:
             text = tx.get_text(SEC_ARCHIVE.format(cik=cik, acc=acc.replace("-", ""), doc=raw), kind="sec")
-        except Exception:  # noqa: BLE001
+        except Exception:                          # 這份申報沒抓到：下次執行再試
             continue
         filings[acc] = {"filed": filed, "tx": parse_form4(text)}
         new += 1
@@ -358,7 +358,7 @@ def per_table(price: dict, income: dict | None, balance: dict | None, shares: fl
 
 
 def fetch_us(tx, report, out: Path, symbols: list[str], full: bool, write_json: Callable[[Path, Any], int],
-             now_iso: str, sec_ua: str) -> dict[str, int]:
+             now_iso: str) -> dict[str, int]:
     """
     抓追蹤清單的美股，寫 out/us/stock/<代號>.json，回傳 {相對路徑: 位元組}。
     股價每次都更新；SEC 財報只在 full（或該檔還沒有財報）時重抓，其餘沿用上一份（網站上取回的檔案）。
@@ -379,8 +379,9 @@ def fetch_us(tx, report, out: Path, symbols: list[str], full: bool, write_json: 
     cik: dict[str, int] = {}
     if need_sec:
         tick = report.run("sec_tickers", lambda: tx.get_json(SEC_TICKERS, kind="sec"),
-                          count=lambda r: len(r) if isinstance(r, dict) else 0) or {}
-        cik = {str(v.get("ticker", "")).upper(): int(v["cik_str"]) for v in tick.values() if v.get("cik_str")}
+                          count=lambda r: len(r) if isinstance(r, dict) else 0)
+        cik = {str(v.get("ticker", "")).upper(): int(v["cik_str"])
+               for v in (tick.values() if isinstance(tick, dict) else []) if isinstance(v, dict) and v.get("cik_str")}
         st = report.items.get("sec_tickers", {})
         if "403" in st.get("note", ""):
             st["note"] += "：SEC 拒絕此 User-Agent，請在 GitHub 設定變數 SEC_USER_AGENT（見 docs/SETUP.md）"
@@ -392,7 +393,7 @@ def fetch_us(tx, report, out: Path, symbols: list[str], full: bool, write_json: 
         errors = {}
         try:
             chart = parse_chart(tx.get_json(f"{YAHOO_CHART}{s}", {"range": "3y", "interval": "1d", "events": "div"}))
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             chart, errors["price"] = None, str(e)[:120]
         tables = dict(old.get("tables") or {})
         if chart:
@@ -409,7 +410,7 @@ def fetch_us(tx, report, out: Path, symbols: list[str], full: bool, write_json: 
                         ok_sec += 1
                     else:
                         errors["income"] = "SEC 沒有 us-gaap 財報（外國公司或 ETF）"
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     errors["income"] = str(e)[:120]
             else:
                 errors["income"] = "SEC 查無此代號（ETF 或非美國公司）"
@@ -421,7 +422,7 @@ def fetch_us(tx, report, out: Path, symbols: list[str], full: bool, write_json: 
                 insider = fetch_insider(tx, cik[s], old.get("insider"), dt.date.fromisoformat(now_iso[:10]))
                 insider_at = now_iso
                 ok_ins += 1
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 errors["insider"] = str(e)[:120]
         elif insider:
             ok_ins += 1

@@ -22,15 +22,15 @@ const DAY = 24 * 3600 * 1000;
 
 let version = '';          // 以 meta.generatedAt 當版本號：資料更新時網址改變 → 瀏覽器自動抓新的
 const v = (path, ver = version) => `${DATA}${path}${ver ? `?v=${encodeURIComponent(ver)}` : ''}`;
-let macroVersion = '';
-let usVersion = '';         // 美股檔案：夜間也會更新（美股收盤在台北凌晨），用 meta.usAt     // 夜間只更新總經：macro.json 用 meta.macroAt，其餘檔案沿用 generatedAt
+let macroVersion = '';      // macro.json、macro_hist.json：夜間也會更新 → 用 meta.macroAt
+let usVersion = '';         // us/ 底下的檔案：美股收盤在台北凌晨 → 用 meta.usAt
 
 /**
  * 首次載入：meta 先抓（不走瀏覽器快取），其餘 5 個檔案平行抓。
  * 任何一個檔案失敗都不會讓整頁掛掉，只是對應區塊顯示「無資料」。
  */
 export async function loadBootstrap() {
-  let meta = null;
+  let meta;
   try {
     meta = await fetchJSON(DATA + 'meta.json', { cache: 'no-cache', timeout: 8000 });
     version = meta.generatedAt || '';
@@ -112,14 +112,14 @@ async function finmindTable(code, spec, signal) {
   return toTable(res.data || [], spec);
 }
 
-/**
- * 取得個股資料表
- * @param {string} code
- * @param {object} ctx  { meta, spec, signal, onUpdate(tables, {done, errors, source}) }
- */
 /** 台股 ETF 代號一律 00 開頭 */
 export const isEtf = (code) => code.startsWith('00');
 
+/**
+ * 取得個股資料表：追蹤清單讀網站上的個股檔，其他股票（或檔案讀不到、逾時）即時查 FinMind
+ * @param {string} code
+ * @param {object} ctx  { meta, spec, signal, onUpdate(tables, {done, errors, source}) }
+ */
 export async function loadStock(code, { meta, spec, signal, onUpdate }) {
   // A. 追蹤清單：一個檔案搞定
   if (meta?.watchlist?.includes(code)) {
@@ -129,7 +129,7 @@ export async function loadStock(code, { meta, spec, signal, onUpdate }) {
       return;
     } catch (e) {
       if (e.name === 'AbortError') throw e;
-      // 檔案不存在（例如剛加入清單、尚未部署）→ 改走 B
+      // 檔案不存在（例如剛加入清單、尚未部署）或逾時 → 改走 B
     }
   }
 

@@ -1,12 +1,10 @@
 /**
  * 網路層：一個 fetchJSON 處理所有請求
  *
- * 相較舊版的效能 / 穩定性改善：
  *  1. 記憶體快取 + sessionStorage 快取：同一份資料一個分頁只下載一次
- *     （舊版每次搜尋都重新下載證交所全市場 JSON，約 1 MB × 3）
  *  2. 進行中請求共用（in-flight dedupe）：兩個地方同時要同一個網址，只發一次請求
- *  3. 自己的逾時機制（AbortController + setTimeout）：
- *     舊版用 AbortSignal.timeout()，Safari 16 以前不支援 → 直接拋錯
+ *  3. 自己的逾時機制（AbortController + setTimeout；AbortSignal.timeout() 在 Safari 16 以前不支援）。
+ *     逾時丟出「連線逾時」錯誤，和使用者取消的 AbortError 分開 → 呼叫端才能改用備援來源
  *  4. 呼叫端可傳 signal 取消（使用者換查另一檔股票時，舊請求的結果直接丟棄）
  */
 
@@ -80,7 +78,8 @@ export function fetchJSON(url, opt = {}) {
 
   if (!inflight.has(url)) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeout);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeout);
     const p = fetchImpl(url, { signal: ctrl.signal, cache })
       .then((res) => {
         if (!res.ok) throw new HttpError(res.status, url);
@@ -93,6 +92,9 @@ export function fetchJSON(url, opt = {}) {
         }
         return data;
       })
+      // 逾時也是用 abort 中斷，瀏覽器丟出的錯誤和「使用者換頁取消」一樣叫 AbortError →
+      // 換成一般錯誤，否則呼叫端會當成取消而不處理，頁面永遠停在「載入中」
+      .catch((e) => { throw timedOut ? new Error(`連線逾時（${Math.round(timeout / 1000)} 秒）`) : e; })
       .finally(() => {
         clearTimeout(timer);
         inflight.delete(url);

@@ -15,18 +15,34 @@ GitHub Pages 是「純靜態」網站：放在網頁裡的任何東西（包含 
   3. 本腳本在伺服器端抓資料，輸出成「不含 token 的」JSON 檔
   4. 網頁只讀這些 JSON → 瀏覽器永遠看不到 token
 
-順帶好處：伺服器端沒有 CORS 限制，可以直接抓證交所 / 櫃買 / Yahoo，
-不再依賴不穩定的公共 CORS proxy（舊版「所有來源失敗」的主因）。
+順帶好處：伺服器端沒有 CORS 限制，可以直接抓證交所 / 櫃買 / Yahoo。
 
-輸出檔案（--out 目錄下）
-------------------------
-  meta.json         產生時間、各資料源狀態、追蹤清單
-  stocks.json       全市場股票清單（代號 / 名稱 / 市場 / 產業）→ 搜尋用
-  market.json       全市場當日行情 + 本益比 + 三大法人（上市 + 上櫃）
-  quotes.json       追蹤清單盤中報價（Yahoo，約延遲 20 分鐘）
-  macro.json        總經：加權、櫃買、匯率、美元指數、美債、黃金、Fed 利率
-  stock/<代號>.json 追蹤清單個股完整資料（FinMind）
-  datasets.json     資料集規格（從 assets/ 複製，網頁即時查詢時共用）
+輸出檔案（--out 目錄下；★ = 逐日或逐週累積，來源只給最新一期，遺失就補不回來）
+--------------------------------------------------------------------------
+  每次開頁都載入
+    meta.json           產生時間、各資料源狀態、追蹤清單、開休市、每個檔案的大小
+    stocks.json         全市場股票清單（代號 / 名稱 / 市場 / 產業）→ 搜尋用
+    market.json         全市場當日行情 + 本益比 + 三大法人（上市 + 上櫃）
+    quotes.json         追蹤清單盤中報價（Yahoo，約延遲 20 分鐘）
+    macro.json          總經卡片：指數、匯率、利率、擔保維持率、期貨未平倉…
+    actions.json        減資 / 變更面額 / 分割（還原股價用）
+    alerts.json       ★ 注意 / 處置股（注意紀錄保留 30 天）
+    datasets.json       資料集規格（從 assets/ 複製，網頁即時查詢時共用）
+  開個股頁才載入
+    stock/<代號>.json   追蹤清單個股完整資料（FinMind）
+    holders.json      ★ 千張大戶（追蹤清單，每週一筆）
+    sbl.json            借券賣出餘額（追蹤清單，近 120 個交易日）
+    news.json         ★ 重大訊息（追蹤清單，30 天）；news_all.json ★ 其他公司（只有主旨）
+    events.json         除權息預告、股東會日期
+  點開才載入
+    macro_hist.json     總經約一年日線
+    screen.json         全市場選股資料（併入 holders_all.json ★、sbl_all.json 的欄位）
+    us/…                美股總覽、個股、S&P 500 選股（us_data.py、us_screen.py）
+  只給下次執行用
+    companies.json      上市櫃公司基本資料（股本、上市日期）
+  overview.json、backtest.json、checks.json 由之後執行的 scripts/build_overview.mjs 產生。
+
+某個來源失敗時一律沿用上一份的那一部分、日期照實標示，不用空白或 0 蓋掉（見 restore_previous()）。
 
 只用 Python 標準函式庫，不需 pip install。
 
@@ -62,18 +78,22 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import us_data  # noqa: E402  美股（Yahoo + SEC EDGAR）
-import us_screen  # noqa: E402  美股選股（S&P 500）
+import us_data  # 美股（Yahoo + SEC EDGAR）
+import us_screen  # 美股選股（S&P 500）
 
 # ──────────────────────────────────────────────────────────────────────
 # 常數設定
 # ──────────────────────────────────────────────────────────────────────
-TPE = ZoneInfo("Asia/Taipei")            # 所有日期以台北時間為準（舊版用 UTC，08:00 前日期會錯）
+TPE = ZoneInfo("Asia/Taipei")            # 所有日期以台北時間為準（用 UTC 的話，台北 08:00 前會差一天）
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TWSE_OPENAPI = "https://openapi.twse.com.tw/v1"
 TWSE_T86 = "https://www.twse.com.tw/rwd/zh/fund/T86"     # 三大法人（OpenAPI 沒有個股版本）
+# 上市行情、本益比：證交所網站收盤後當天就有；OpenAPI 的同名資料要隔天才更新（2026-12-24 19:34 仍是 12/23）→ 只當備援
+TWSE_DAY_ALL = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json"            # 雖然寫 json，實際回傳 CSV
+TWSE_PE_ALL = "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d"
+TWSE_HOLIDAYS = "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule"      # 可用 date 指定年份；OpenAPI 只給一個年度
 TPEX_OPENAPI = "https://www.tpex.org.tw/openapi/v1"
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/"
 # 期交所行情網站（mis.taifex.com.tw）的報價 API：網站本身用的 JSON 介面，夜盤進行中也有盤中價。
@@ -193,7 +213,8 @@ class HttpTransport:
                     raise QuotaExceeded("FinMind quota exceeded (HTTP 402)") from None
                 last_err = e
                 # 307：證交所網站流量大時先設 cookie 再轉址，沒有 cookie 會一直轉址（2026-11-22 擔保維持率實際發生）
-                if e.code not in (307, 429, 500, 502, 503, 504):
+                # 5xx 一律重試：櫃買在 Cloudflare 後面，主機暫時連不上時回 520～525（2026-12 三天約 25 次）
+                if e.code not in (307, 429) and e.code < 500:
                     break
                 # 429：照伺服器的 Retry-After 等（最多 20 秒）；Yahoo 被限流時常一次全部失敗（2026-12 九次）
                 ra = to_num(e.headers.get("Retry-After")) if e.code == 429 and e.headers else None
@@ -216,11 +237,21 @@ class HttpTransport:
                 time.sleep(wait)
             self._sec_last = time.monotonic()
 
+    def _twse_wait(self) -> None:
+        """證交所 www 站有防爬：同一時間只放行一個請求，且與上次間隔 TWSE_GAP_SEC"""
+        with self._twse_lock:
+            wait = TWSE_GAP_SEC - (time.monotonic() - self._twse_last)
+            if wait > 0:
+                time.sleep(wait)
+            self._twse_last = time.monotonic()
+
     def get_text(self, url: str, kind: str = "public") -> str:
         headers = {}
         if kind == "sec":
             self._sec_wait()
             headers["User-Agent"] = SEC_USER_AGENT
+        elif kind == "twse_www":
+            self._twse_wait()
         return self._get(url, headers).decode("utf-8-sig")
 
     def get_json(self, url: str, params: dict | None = None, kind: str = "public") -> Any:
@@ -239,12 +270,7 @@ class HttpTransport:
             # （2026-12-10 起每次「回應不是 JSON」，錯誤訊息顯示開頭是「日期,商品名稱,身份別…」）→ 只要 JSON
             headers["Accept"] = "application/json"
         elif kind == "twse_www":
-            # 證交所 www 站限流：同一時間只允許一個請求，且與上次間隔 TWSE_GAP_SEC
-            with self._twse_lock:
-                wait = TWSE_GAP_SEC - (time.monotonic() - self._twse_last)
-                if wait > 0:
-                    time.sleep(wait)
-                self._twse_last = time.monotonic()
+            self._twse_wait()
         return _loads(self._get(url, headers).decode("utf-8-sig"), url)
 
     def post_json(self, url: str, body: dict) -> Any:
@@ -311,7 +337,7 @@ class FixtureTransport:
 
 # ──────────────────────────────────────────────────────────────────────
 # 資料源狀態紀錄：每個來源成功與否、筆數、耗時 → 寫進 meta.json
-# 網頁會顯示這份報告，讓你一眼看出哪個來源掛了（取代舊版的「所有來源失敗」）
+# 網頁會顯示這份報告，一眼看出是哪個來源失敗
 # ──────────────────────────────────────────────────────────────────────
 class SourceReport:
     def __init__(self) -> None:
@@ -328,7 +354,7 @@ class SourceReport:
                 entry["note"] = "回應成功但解析出 0 筆（可能是非交易日或欄位名稱變更）"
         except QuotaExceeded:
             raise
-        except Exception as e:  # noqa: BLE001 — 單一來源失敗不能拖垮整次執行
+        except Exception as e:  # 單一來源失敗不能拖垮整次執行
             result, entry = None, {"ok": False, "rows": 0, "note": str(e)[:200]}
         entry["ms"] = int((time.monotonic() - t0) * 1000)
         with self._lock:
@@ -340,8 +366,19 @@ class SourceReport:
 # ──────────────────────────────────────────────────────────────────────
 # 全市場資料：證交所 / 櫃買（免 token，伺服器端無 CORS 問題）
 # ──────────────────────────────────────────────────────────────────────
-MARKET_COLS = ["close", "change", "open", "high", "low", "volume",
-               "pe", "pb", "yield", "foreign", "trust", "dealer", "inst"]
+QUOTE_COLS = ["close", "change", "open", "high", "low", "volume"]
+VALUE_COLS = ["pe", "pb", "yield"]
+INST_COLS = ["foreign", "trust", "dealer", "inst"]
+MARKET_COLS = QUOTE_COLS + VALUE_COLS + INST_COLS
+
+
+def rows_date(rows: Any) -> str | None:
+    """官方表格的資料日期：第一筆有日期的列（各來源更新時間不同，日期要各自記錄）"""
+    for r in rows if isinstance(rows, list) else []:
+        d = roc_to_iso(pick(r, "Date", "日期", "資料日期")) if isinstance(r, dict) else None
+        if d:
+            return d
+    return None
 
 
 def parse_twse_quotes(rows: list[dict]) -> tuple[dict[str, dict], str | None]:
@@ -378,6 +415,30 @@ def parse_twse_valuation(rows: list[dict]) -> dict[str, dict]:
     return out
 
 
+def fetch_twse_quotes(tx) -> tuple[dict[str, dict], str | None]:
+    """上市行情：先用證交所網站（CSV，欄名是中文），失敗才用晚一天的 OpenAPI"""
+    try:
+        got = parse_twse_quotes(list(csv.DictReader(io.StringIO(tx.get_text(TWSE_DAY_ALL, kind="twse_www")))))
+        if got[0] and got[1]:
+            return got
+    except RuntimeError as e:
+        log(f"證交所網站的行情取不到，改用 OpenAPI：{str(e)[:120]}")
+    return parse_twse_quotes(tx.get_json(f"{TWSE_OPENAPI}/exchangeReport/STOCK_DAY_ALL"))
+
+
+def fetch_twse_valuation(tx) -> tuple[dict[str, dict], str | None]:
+    """上市本益比 / 股價淨值比 / 殖利率：先用證交所網站，失敗才用晚一天的 OpenAPI"""
+    try:
+        p = tx.get_json(TWSE_PE_ALL, {"response": "json", "selectType": "ALL"}, kind="twse_www")
+        got = parse_twse_valuation([dict(zip(p["fields"], r)) for r in p["data"]])
+        if got and roc_to_iso(p.get("date")):
+            return got, roc_to_iso(p["date"])
+    except (RuntimeError, KeyError, TypeError) as e:
+        log(f"證交所網站的本益比取不到，改用 OpenAPI：{str(e)[:120]}")
+    rows = tx.get_json(f"{TWSE_OPENAPI}/exchangeReport/BWIBBU_ALL")
+    return parse_twse_valuation(rows), rows_date(rows)
+
+
 def parse_t86(payload: dict) -> dict[str, dict]:
     """
     證交所 T86 三大法人（rwd JSON：fields + data 二維陣列）。
@@ -410,7 +471,7 @@ def parse_t86(payload: dict) -> dict[str, dict]:
     out = {}
     for row in payload.get("data") or []:
         code = str(row[i_code]).strip()
-        g = lambda i: to_num(row[i]) if i is not None and i < len(row) else None  # noqa: E731
+        g = lambda i: to_num(row[i]) if i is not None and i < len(row) else None
         foreign = (g(i_fx) or 0) + (g(i_fxd) or 0) if i_fx is not None else None
         out[code] = {"foreign": foreign, "trust": g(i_trust), "dealer": g(i_dealer), "inst": g(i_total)}
     return out
@@ -505,6 +566,60 @@ def build_market(quotes: dict, valuation: dict, inst: dict) -> dict[str, list]:
         merged = {**q, **v, **i}
         out[code] = [round_or_none(merged.get(c), 4) for c in MARKET_COLS]
     return out
+
+
+def fetch_market(tx, report: SourceReport, out: Path, today: dt.date) -> dict:
+    """
+    全市場行情、本益比、三大法人（6 個來源平行抓）→ 寫 market.json，回傳 {twse, tpex, rows, asOf, names}。
+    某個來源失敗時沿用上一份的那一部分，並保留它原本的日期（asOf）：
+    以前會整份重寫，櫃買一失敗，約 900 檔上櫃股票的股價就從網站消失（2026-12-23、12-24 實際發生）。
+    """
+    prev = _read_json(out / "market.json") or {}
+    prev_cols, prev_as = prev.get("cols") or MARKET_COLS, prev.get("asOf") or {}
+    prev_list = {r[0]: r for r in (_read_json(out / "stocks.json") or {}).get("rows") or []}
+
+    def old(market: str, cols: list[str]) -> dict[str, dict]:
+        """上一份 market.json 中某市場的部分欄位 → {代號: {欄位: 值}}"""
+        got = {}
+        for code, row in (prev.get("rows") or {}).items():
+            if (prev_list.get(code) or ["", "", ""])[2] != market:
+                continue
+            x = dict(zip(prev_cols, row))
+            if any(x.get(c) is not None for c in cols):
+                got[code] = {c: x.get(c) for c in cols}
+        return got
+
+    def tpex(path: str, parser: Callable[[Any], dict]) -> tuple[dict, str | None]:
+        rows = tx.get_json(f"{TPEX_OPENAPI}/{path}")
+        return parser(rows), rows_date(rows)
+
+    jobs = {      # 名稱: (市場, 欄位, 上一份日期的鍵, 抓取函式)
+        "twse_quotes": ("twse", QUOTE_COLS, "twse", lambda: fetch_twse_quotes(tx)),
+        "twse_valuation": ("twse", VALUE_COLS, "twsePe", lambda: fetch_twse_valuation(tx)),
+        "twse_inst": ("twse", INST_COLS, "inst", lambda: fetch_t86(tx, today)),
+        "tpex_quotes": ("tpex", QUOTE_COLS, "tpex",
+                        lambda: parse_tpex_quotes(tx.get_json(f"{TPEX_OPENAPI}/tpex_mainboard_quotes"))),
+        "tpex_valuation": ("tpex", VALUE_COLS, "tpexPe", lambda: tpex("tpex_mainboard_peratio_analysis", parse_tpex_valuation)),
+        "tpex_inst": ("tpex", INST_COLS, "tpexInst", lambda: tpex("tpex_3insti_daily_trading", parse_tpex_inst)),
+    }
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futs = {k: pool.submit(report.run, k, j[3], lambda r: len(r[0])) for k, j in jobs.items()}
+        got = {k: f.result() or ({}, None) for k, f in futs.items()}
+    data, as_of = {}, {}
+    for name, (market, cols, key, _) in jobs.items():
+        rows, date = got[name]
+        if not rows:
+            date = prev_as.get(key) or (prev_as.get(market) if cols is not QUOTE_COLS else None)
+            rows = old(market, cols) if date else {}
+            if rows:
+                report.items[name]["note"] = f"{report.items[name].get('note', '')}；沿用 {date} 的資料"
+                if cols is QUOTE_COLS:                          # 名稱給搜尋清單用（FinMind 清單沒有的新股票）
+                    rows = {c: {**r, "name": prev_list[c][1]} for c, r in rows.items()}
+        data[name], as_of[key] = rows, date if rows else None
+    rows = (build_market(data["twse_quotes"], data["twse_valuation"], data["twse_inst"])
+            | build_market(data["tpex_quotes"], data["tpex_valuation"], data["tpex_inst"]))
+    size = write_json(out / "market.json", {"asOf": as_of, "cols": MARKET_COLS, "rows": rows})
+    return {"twse": data["twse_quotes"], "tpex": data["tpex_quotes"], "rows": rows, "asOf": as_of, "size": size}
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -634,8 +749,10 @@ def fetch_stock_detail(tx, code: str, spec: dict, today: dt.date, prev: dict | N
             tables[key] = to_table(finmind(tx, s["dataset"], code, start), s)
         except QuotaExceeded:
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             errors[key] = str(e)[:160]
+            if key in ((prev or {}).get("tables") or {}):      # 只有這張表失敗：沿用上一份，不要讓整個區塊消失
+                tables[key] = prev["tables"][key]
     return {"code": code, "fetchedAt": now_tpe().isoformat(timespec="seconds"),
             "slowAt": (prev or {}).get("slowAt"), "tables": tables, "errors": errors}
 
@@ -688,7 +805,7 @@ def refresh_slow(tx, codes: list[str], spec: dict, today: dt.date, out: Path, bu
                 errors.pop(k, None)
             except QuotaExceeded:
                 return code, None, True
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 errors[k] = str(e)[:160]
         return code, {**d, "tables": tables, "errors": errors, "slowAt": now_tpe().isoformat(timespec="seconds")}, False
 
@@ -714,6 +831,7 @@ def fetch_details(tx, codes: list[str], spec: dict, today: dt.date, out: Path) -
     抓 codes 的個股資料寫到 out/stock/<代號>.json。回傳 (成功檔數, 是否遇到 FinMind 額度用完)。
     新資料全部失敗、而上一份檔案還在時，保留上一份（寧可舊一點，也不要整頁空白）。
     """
+    slow = set(slow_keys(spec))
     def one(code: str) -> tuple[str, dict | None, bool]:
         try:
             prev = json.loads((out / "stock" / f"{code}.json").read_text("utf-8"))
@@ -727,9 +845,11 @@ def fetch_details(tx, codes: list[str], spec: dict, today: dt.date, out: Path) -
     with ThreadPoolExecutor(max_workers=FINMIND_WORKERS) as pool:
         for code, detail, hit in pool.map(one, codes):
             f = out / "stock" / f"{code}.json"
-            if detail and (detail["tables"] or not f.exists()):
+            # 這次真的抓到的表（沿用上一份的不算，否則全部失敗也會被當成更新成功、改掉抓取時間）
+            new = [k for k in detail["tables"] if k not in slow and k not in detail["errors"]] if detail else []
+            if new or (detail and not f.exists()):
                 write_json(f, detail)
-                fetched += 1 if detail["tables"] else 0
+                fetched += 1 if new else 0
             quota |= hit
     return fetched, quota
 
@@ -750,7 +870,7 @@ def parse_yahoo_chart(payload: dict) -> dict | None:
     """
     取最新價、前一交易日收盤、近 60 日收盤（迷你走勢圖）。
     注意：range>1d 時 meta.chartPreviousClose 是「整段區間前」的收盤，
-    不是昨收（舊版常見錯誤）。這裡用收盤序列的倒數第二筆當昨收。
+    不是昨收。這裡用收盤序列的倒數第二筆當昨收。
     """
     try:
         r = payload["chart"]["result"][0]
@@ -770,7 +890,7 @@ def parse_yahoo_chart(payload: dict) -> dict | None:
     # 「今天」要用交易所當地時間判斷：美股 16:00 收盤 = 台北隔天 05:00，用台北日期會把
     # 今天的收盤誤當昨收 → 漲跌 0.00%（2026-11-07 道瓊、那斯達克、S&P 500 實際發生）
     tz = dt.timezone(dt.timedelta(seconds=meta.get("gmtoffset") or 0)) if "gmtoffset" in meta else TPE
-    day = lambda t: dt.datetime.fromtimestamp(t, tz).date()  # noqa: E731
+    day = lambda t: dt.datetime.fromtimestamp(t, tz).date()
     prev = pts[-2][1] if day(pts[-1][0]) == day(t_last) else pts[-1][1]
     hist = {}
     for t, c in pts:
@@ -972,7 +1092,7 @@ def tw_total_return(tx, today: dt.date, prev: dict | None, use_finmind: bool) ->
                         "kind": "tr", "source": "FinMind TaiwanStockTotalReturnIndex"}
         except QuotaExceeded:
             raise
-        except Exception:  # noqa: BLE001  （免費方案不提供或暫時失敗 → 改用證交所）
+        except Exception:  # 免費方案不提供或暫時失敗 → 改用證交所
             pass
     pts: dict[str, float] = {}
     if prev and prev.get("kind") == "tr":
@@ -989,7 +1109,7 @@ def tw_total_return(tx, today: dt.date, prev: dict | None, use_finmind: bool) ->
             continue
         try:
             pts.update(parse_mfi94u(tx.get_json(TWSE_MFI94U, {"date": m.strftime("%Y%m%d"), "response": "json"}, kind="twse_www")))
-        except Exception:  # noqa: BLE001
+        except Exception:                        # 某個月沒抓到：下次執行再補
             continue
     ds = sorted(d for d in pts if d >= start.isoformat())
     if len(ds) < 120:
@@ -1066,7 +1186,7 @@ def fetch_macro(tx, report: SourceReport, today: dt.date, use_finmind: bool) -> 
                           "lastChange": prev and {"from": to_num(prev.get("interest_rate")),
                                                   "date": last.get("date")}})
         # Yahoo 匯率失敗時，用台銀即期匯率（FinMind）補
-        if not any(i["key"] == "usdtwd" for i in items):  # noqa: SIM102
+        if not any(i["key"] == "usdtwd" for i in items):
             fx = report.run("finmind_usdtwd", lambda: finmind(
                 tx, "TaiwanExchangeRate", "USD", (today - dt.timedelta(days=30)).isoformat()))
             pts = [r for r in fx or [] if to_num(r.get("spot_sell"))]
@@ -1191,7 +1311,7 @@ def fetch_corp_actions(tx, report: SourceReport, today: dt.date, prev: dict | No
                     asked.add(code)
                 except QuotaExceeded:
                     raise
-                except Exception:  # noqa: BLE001
+                except Exception:                # 這檔沒查到：不記錄成「查過」，下次再試
                     continue
             # 沒有重查的個股沿用上一份同類別事件（上一次已經查到的減資不能因為這次沒列入 suspects 而消失）
             for code, evs in old.items():
@@ -1256,7 +1376,7 @@ def refresh_actions(tx, report: SourceReport, out: Path, watchlist: list[str], t
 TDCC_API = "https://openapi.tdcc.com.tw/v1/opendata/1-5"            # JSON（欄位名稱是中文，第一欄帶 BOM）
 TDCC_CSV = "https://opendata.tdcc.com.tw/getOD.ashx?id=1-5"         # 同內容的 CSV（備援）
 HOLDER_WEEKS = 60
-HOLDER_COLS = ["date", "p1000", "p400", "n1000", "holders", "p10"]          # p10 新增於 v7.2（舊列只有 5 欄）
+HOLDER_COLS = ["date", "p1000", "p400", "n1000", "holders", "p10"]
 HOLDER_ALL_COLS = ["p1000", "p1000Chg", "holders", "holdersChgPct", "p10", "p10Chg"]
 
 
@@ -1291,7 +1411,7 @@ def parse_tdcc(rows: list[dict]) -> tuple[str | None, dict[str, dict]]:
         people, total = lv.get(17, (0, 0))
         if not total:
             continue
-        sh = lambda levels: sum(lv.get(i, (0, 0))[1] for i in levels)  # noqa: E731
+        sh = lambda levels: sum(lv.get(i, (0, 0))[1] for i in levels)
         out[code] = {"p1000": round(sh([15]) / total * 100, 2), "p400": round(sh(range(12, 16)) / total * 100, 2),
                      "n1000": int(lv.get(15, (0, 0))[0]), "holders": int(people),
                      "p10": round(sh(range(1, 4)) / total * 100, 2)}
@@ -1306,7 +1426,7 @@ def fetch_tdcc(tx) -> tuple[str | None, dict[str, dict], str]:
             date, data = parse_tdcc(rows)
             if data:
                 return date, data, "集保 OpenAPI"
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         log(f"集保 OpenAPI 失敗（{str(e)[:80]}）→ 改用 CSV")
     date, data = parse_tdcc(list(csv.DictReader(io.StringIO(tx.get_text(TDCC_CSV)))))
     return date, data, "集保開放資料 CSV"
@@ -1326,11 +1446,9 @@ def update_holders(tx, report: SourceReport, out: Path, today: dt.date, codes: l
     """
     hp, ap = out / "holders.json", out / "holders_all.json"
     prev, prev_all = _read_json(hp), _read_json(ap)
-    sizes = lambda: {p.name: p.stat().st_size for p in (hp, ap) if p.exists()}  # noqa: E731
+    sizes = lambda: {p.name: p.stat().st_size for p in (hp, ap) if p.exists()}
     last = (prev or {}).get("asOf")
-    # 欄位格式變了（v7.2 新增 p10 散戶比例）：同一週重抓一次補上，不用等下一週
-    upgrade = bool(prev) and prev.get("cols") != HOLDER_COLS
-    if last and not upgrade and (today - dt.date.fromisoformat(last)).days < 7:
+    if last and (today - dt.date.fromisoformat(last)).days < 7:
         report.items["tdcc_holders"] = {"ok": True, "rows": len((prev or {}).get("rows") or {}), "ms": 0,
                                         "note": f"沿用 {last} 的資料（集保每週更新一次）"}
         return sizes()
@@ -1338,11 +1456,10 @@ def update_holders(tx, report: SourceReport, out: Path, today: dt.date, codes: l
     if not res:
         return sizes()
     date, data, src = res
-    if not date or (last and (date < last or (date == last and not upgrade))):
+    if not date or (last and date <= last):
         report.items["tdcc_holders"]["note"] = f"集保尚未公布新的一週（目前最新 {last or date}）"
         return sizes()
-    same = date == last                                  # 同一週重寫（格式升級）
-    report.items["tdcc_holders"]["note"] = f"{src}，資料日期 {date}" + ("（補上新欄位）" if same else "")
+    report.items["tdcc_holders"]["note"] = f"{src}，資料日期 {date}"
     old_rows = (prev or {}).get("rows") or {}
     rows = {}
     for c in codes:
@@ -1358,17 +1475,14 @@ def update_holders(tx, report: SourceReport, out: Path, today: dt.date, codes: l
         if not re.fullmatch(r"\d{4,6}[A-Z]?", c):       # 只留股票與 ETF（權證、債券等代號不同）
             continue
         o = pm.get(c)
-        if same:                    # 週變化的比較對象是「前一週」→ 沿用上一份算好的值；散戶變化要等下一週
-            all_rows[c] = [x["p1000"], o[1] if o else None, x["holders"], o[3] if o else None, x["p10"], None]
-            continue
         all_rows[c] = [x["p1000"],
                        round(x["p1000"] - o[0], 2) if o and isinstance(o[0], (int, float)) else None,
                        x["holders"],
                        round((x["holders"] / o[2] - 1) * 100, 2) if o and o[2] else None,
                        x["p10"],
-                       round(x["p10"] - o[4], 2) if o and len(o) > 4 and isinstance(o[4], (int, float)) else None]
+                       round(x["p10"] - o[4], 2) if o and isinstance(o[4], (int, float)) else None]
     write_json(hp, {"asOf": date, "source": src, "cols": HOLDER_COLS, "rows": rows})
-    write_json(ap, {"asOf": date, "prevDate": (prev_all or {}).get("prevDate" if same else "asOf"), "source": src,
+    write_json(ap, {"asOf": date, "prevDate": (prev_all or {}).get("asOf"), "source": src,
                     "cols": HOLDER_ALL_COLS, "rows": all_rows})
     return sizes()
 
@@ -1383,7 +1497,7 @@ def add_holder_cols(screen: dict, out: Path) -> dict:
     screen["cols"] = [screen["cols"][i] for i in keep] + extra
     for n, r in enumerate(screen["rows"]):
         x = rows.get(r[code_i])
-        screen["rows"][n] = [r[i] for i in keep] + ([x[0], x[1], x[3], x[5] if len(x) > 5 else None] if x else [None] * 4)
+        screen["rows"][n] = [r[i] for i in keep] + ([x[0], x[1], x[3], x[5]] if x else [None] * 4)
     if ha:
         screen["asOf"] = {**screen.get("asOf", {}), "holders": ha.get("asOf"), "holdersPrev": ha.get("prevDate")}
     return screen
@@ -1442,7 +1556,7 @@ def fetch_credit(tx, report: SourceReport, out: Path) -> list[dict]:
 
     def series(url: str, key: str, value: Callable[[dict], float | None],
                extras: dict[str, Callable[[dict], float | None]] | None = None) -> tuple[dict, list[dict]]:
-        ex = lambda rs: {n: {_ymd(r["date"]): f(r) for r in rs} for n, f in (extras or {}).items()}  # noqa: E731
+        ex = lambda rs: {n: {_ymd(r["date"]): f(r) for r in rs} for n, f in (extras or {}).items()}
         rows = _credit_rows(tx, url)
         pts = {_ymd(r["date"]): value(r) for r in rows}
         hist = _merge_hist(old.get(key), pts, ex(rows))
@@ -1466,7 +1580,7 @@ def fetch_credit(tx, report: SourceReport, out: Path) -> list[dict]:
                 "changePct": round((v / p - 1) * 100, 2) if p else None,
                 "time": d[-1], "day": d[-1], "unit": unit, "hist": hist, **extra}
 
-    calls = lambda r: int(to_num(r.get("callAccNum"))) if to_num(r.get("callAccNum")) is not None else None  # noqa: E731
+    calls = lambda r: int(to_num(r.get("callAccNum"))) if to_num(r.get("callAccNum")) is not None else None
     res = report.run("twse_keep_rate", lambda: series(TWSE_KEEP_TREND, "keep", lambda r: to_num(r.get("keepRate")),
                                                       {"calls": calls}),
                      count=lambda r: len(r[0]["dates"]) if r else 0)
@@ -1481,7 +1595,7 @@ def fetch_credit(tx, report: SourceReport, out: Path) -> list[dict]:
         }, "%")
         if item:
             items.append(item)
-    ratio = lambda r: (round(to_num(r.get("marginAmt")) / 1e5 / to_num(r.get("marketValue")) * 100, 3)  # noqa: E731
+    ratio = lambda r: (round(to_num(r.get("marginAmt")) / 1e5 / to_num(r.get("marketValue")) * 100, 3)
                        if to_num(r.get("marginAmt")) and to_num(r.get("marketValue")) else None)
     res = report.run("twse_margin_trend", lambda: series(
         TWSE_MARGIN_TREND, "margin", lambda r: round(to_num(r.get("marginAmt")) / 1e5, 2) if to_num(r.get("marginAmt")) else None,
@@ -1517,7 +1631,7 @@ TPEX_DISPOSAL = f"{TPEX_OPENAPI}/tpex_disposal_information"
 TPEX_WARNING = f"{TPEX_OPENAPI}/tpex_trading_warning_information"
 TPEX_WARNING_NOTE = f"{TPEX_OPENAPI}/tpex_trading_warning_note"
 ALERT_DAYS = 30
-ALERT_CODE = re.compile(r"\d{4}|00\d{3,4}[A-Z]?")       # 股票與 ETF（排除權證 03xxxx、債券等）；另取名：v7.3 曾誤用 STOCK_CODE 覆蓋掉搜尋清單用的同名規則
+ALERT_CODE = re.compile(r"\d{4}|00\d{3,4}[A-Z]?")       # 股票與 ETF（排除權證 03xxxx、債券等）；與上面的 STOCK_CODE（搜尋清單用）規則不同，不可同名
 
 
 def _period(s: Any) -> tuple[str | None, str | None]:
@@ -1917,7 +2031,7 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
             fm = fut_from_finmind(tx, since)
         except QuotaExceeded:
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             fm = {}
             log(f"FinMind 期貨法人也失敗：{str(e)[:100]}")
         for d, v in fm.items():
@@ -1963,7 +2077,7 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
                 got = pcr_from_finmind(tx, day)
             except QuotaExceeded:
                 raise
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 got = None
                 log(f"FinMind 選擇權也失敗：{str(e)[:100]}")
             if got:
@@ -2007,7 +2121,7 @@ def parse_sbl(payload: Any) -> tuple[str | None, dict[str, list]]:
         return None, {}                                                     # 非交易日：沒有資料
     if len(fields) < 13 or "餘額" not in str(fields[12]) or "賣出" not in str(fields[9]):
         raise RuntimeError(f"欄位格式改變：{fields[:14]}")
-    lots = lambda v: int(round(to_num(v) / 1000)) if to_num(v) is not None else None  # noqa: E731 — 股 → 張
+    lots = lambda v: int(round(to_num(v) / 1000)) if to_num(v) is not None else None  # 股 → 張
     rows = {}
     for r in data:
         code = str(r[0]).strip()
@@ -2018,7 +2132,7 @@ def parse_sbl(payload: Any) -> tuple[str | None, dict[str, list]]:
 
 def sbl_pack(rows: dict[str, dict[str, list]]) -> dict:
     """
-    sbl.json v2（個股頁背景載入，v7.3 的逐列格式約 250 KB → 約 60 KB）：
+    sbl.json（個股頁背景載入，日期共用一份以縮小檔案）：
       dates 共用日期、bal {代號: 借券賣出餘額（與 dates 對齊，缺的日子 null）}、
       last {代號: 最新一天完整一列 [日期, 餘額, 前日餘額, 當日賣出, 當日還券, 融券餘額]}
     """
@@ -2029,20 +2143,18 @@ def sbl_pack(rows: dict[str, dict[str, list]]) -> dict:
             continue
         bal[c] = [v[d][1] if d in v else None for d in dates]
         last[c] = v[max(v)]
-    return {"format": 2, "cols": SBL_COLS, "dates": dates, "bal": bal, "last": last}
+    return {"cols": SBL_COLS, "dates": dates, "bal": bal, "last": last}
 
 
 def sbl_rows_of(prev: dict) -> dict[str, dict[str, list]]:
-    """讀上一份 sbl.json（v2 或 v7.3 的逐列格式）→ {代號: {日期: 列}}"""
-    if prev.get("format") == 2:
-        dates = prev.get("dates") or []
-        rows: dict[str, dict[str, list]] = {}
-        for c, vals in (prev.get("bal") or {}).items():
-            rows[c] = {d: [d, v, None, None, None, None] for d, v in zip(dates, vals) if v is not None}
-        for c, r in (prev.get("last") or {}).items():
-            rows.setdefault(c, {})[r[0]] = list(r)
-        return rows
-    return {c: {r[0]: r for r in v} for c, v in (prev.get("rows") or {}).items()}
+    """sbl_pack() 的反向：讀上一份 sbl.json → {代號: {日期: 列}}（只有最新一天有完整欄位）"""
+    dates = prev.get("dates") or []
+    rows: dict[str, dict[str, list]] = {}
+    for c, vals in (prev.get("bal") or {}).items():
+        rows[c] = {d: [d, v, None, None, None, None] for d, v in zip(dates, vals) if v is not None}
+    for c, r in (prev.get("last") or {}).items():
+        rows.setdefault(c, {})[r[0]] = list(r)
+    return rows
 
 
 def update_sbl(tx, report: SourceReport, out: Path, today: dt.date, codes: list[str]) -> dict[str, int]:
@@ -2079,7 +2191,7 @@ def update_sbl(tx, report: SourceReport, out: Path, today: dt.date, codes: list[
             for d in todo:                                    # 往前補：第一次執行時累積歷史，之後每天只補缺的
                 try:
                     got, more = get(m, d)
-                except Exception:  # noqa: BLE001 — 補歷史失敗不影響最新一天
+                except Exception:  # 補歷史失敗不影響最新一天
                     break
                 seen.setdefault(m, set()).add(d)
                 if got == d:
@@ -2209,7 +2321,7 @@ def parse_income(rows: list[dict]) -> dict[str, dict]:
         rev = to_num(pick(r, "營業收入", "收益合計", "淨收益"))
         gp = to_num(pick(r, "營業毛利（毛損）淨額", "營業毛利（毛損）"))
         op = to_num(pick(r, "營業利益（損失）"))
-        pct = lambda v: round(v / rev * 100, 2) if v is not None and rev else None  # noqa: E731
+        pct = lambda v: round(v / rev * 100, 2) if v is not None and rev else None
         out[code] = {"period": f"{int(y) + 1911}Q{q}", "eps": eps, "gm": pct(gp), "om": pct(op)}
     return out
 
@@ -2222,7 +2334,7 @@ def _fetch_parts(tx, report: SourceReport, name: str, urls: list[str], parser) -
         for url in urls:
             try:
                 rows = tx.get_json(url)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 failed.append(f"{url.rsplit('/', 1)[-1]}: {str(e)[:60]}")
                 continue
             got = parser(rows)
@@ -2280,10 +2392,10 @@ def build_screen(tx, report: SourceReport, market_rows: dict, stock_list: list[l
         # 個股才列入：4 碼、非 ETF（00 開頭）、今天有成交資料
         if m is None or market not in ("twse", "tpex") or not re.fullmatch(r"[1-9]\d{3}", code):
             continue
-        g = lambda k: m[col[k]]  # noqa: E731
+        g = lambda k: m[col[k]]
         close, chg, pe, pb = g("close"), g("change"), g("pe"), g("pb")
         prev_close = close - chg if close is not None and chg is not None else None
-        lots = lambda v: round(v / 1000) if v is not None else None  # noqa: E731
+        lots = lambda v: round(v / 1000) if v is not None else None
         r, i = rev.get(code, {}), inc.get(code, {})
         rows.append([
             code, name, market, industry, close,
@@ -2296,17 +2408,20 @@ def build_screen(tx, report: SourceReport, market_rows: dict, stock_list: list[l
         ])
     periods = sorted({x[15] for x in rows if x[15]})
     months = sorted({x[11] for x in rows if x[11]})
-    span = lambda v: None if not v else v[-1] if len(v) == 1 else f"{v[0]}～{v[-1]}"  # noqa: E731
+    span = lambda v: None if not v else v[-1] if len(v) == 1 else f"{v[0]}～{v[-1]}"
     return {"asOf": {**asof, "revenue": span(months), "income": span(periods)},
             "cols": SCREEN_COLS, "rows": rows}
 
 
 # ──────────────────────────────────────────────────────────────────────
 # 開休市狀態：給網頁顯示「今日休市，顯示 X 日收盤；下次開盤 Y 日」
-#   排定休市：證交所 OpenAPI holidaySchedule（國定假日、補假、春節結算日）
+#   排定休市：證交所 holidaySchedule（國定假日、補假、春節結算日）
 #   臨時休市：颱風等當天才宣布 → 收盤後證交所與加權指數都還停在前一天 → 判定今天沒開盤
 # 實際「現在是否休市」由網頁依瀏覽當下的時間計算（見 assets/js/market.js），這裡只提供日期資料
 # ──────────────────────────────────────────────────────────────────────
+HOLIDAY_AHEAD = 120          # 往後看幾天的休市日（春節連假、接下來的事件要用）
+
+
 def parse_holidays(rows: list[dict]) -> list[dict]:
     """
     證交所休市日 → [{date, name}]。
@@ -2321,6 +2436,33 @@ def parse_holidays(rows: list[dict]) -> list[dict]:
             continue
         out.append({"date": d, "name": name})
     return sorted(out, key=lambda x: x["date"])
+
+
+def fetch_holidays(tx, today: dt.date, prev: list[dict]) -> list[dict]:
+    """
+    今年 + 明年（120 天內會跨年時）的休市日。
+    年份要分開查：證交所在年底前就把預設年度換成明年，今年剩下的休市日會整個消失
+    （2026-12-24 時 OpenAPI 只剩 2027 年，12/25 行憲紀念日不見了）。
+    某一年網站取不到 → OpenAPI → 上一份；全部沒有 → 空清單（SourceReport 記為失敗）。明年的表通常 12 月才公布，之前沒有是正常的。
+    """
+    years = sorted({today.year, (today + dt.timedelta(days=HOLIDAY_AHEAD)).year})
+    got: dict[int, list[dict]] = {}
+
+    def add(rows: list[dict]) -> None:
+        for y in years:
+            part = [h for h in rows if h["date"].startswith(f"{y}-")]
+            if part:
+                got.setdefault(y, part)
+
+    for y in years:
+        d = _safe(lambda y=y: tx.get_json(TWSE_HOLIDAYS, {"response": "json", "date": f"{y}0101"}, kind="twse_www"))
+        rows = d.get("data") if isinstance(d, dict) else None
+        add(parse_holidays([dict(zip(("Date", "Name", "Description"), r)) for r in rows or [] if isinstance(r, list)]))
+    if len(got) < len(years):
+        rows = _safe(lambda: tx.get_json(f"{TWSE_OPENAPI}/holidaySchedule/holidaySchedule"))
+        add(parse_holidays([r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []))
+        add(prev)
+    return [h for y in years for h in got.get(y, [])]
 
 
 def detect_closures(today: dt.date, now: dt.datetime, last_trading_day: str | None,
@@ -2344,16 +2486,13 @@ def detect_closures(today: dt.date, now: dt.datetime, last_trading_day: str | No
 
 def market_block(tx, report: SourceReport, today: dt.date, now: dt.datetime,
                  last_trading_day: str | None, macro: list[dict], prev: dict | None = None) -> dict:
-    """prev：上一份 meta 的 market 區塊；休市表這次抓失敗時沿用（夜間模式用）"""
-    hol = report.run("twse_holidays", lambda: parse_holidays(
-        tx.get_json(f"{TWSE_OPENAPI}/holidaySchedule/holidaySchedule")))
-    if hol is None and prev and prev.get("holidaysOk"):
-        hol = prev.get("holidays", [])
-    lo, hi = (today - dt.timedelta(days=14)).isoformat(), (today + dt.timedelta(days=120)).isoformat()
+    """prev：上一份 meta 的 market 區塊；休市表這次抓失敗時沿用"""
+    hol = report.run("twse_holidays", lambda: fetch_holidays(tx, today, (prev or {}).get("holidays") or []))
+    lo, hi = (today - dt.timedelta(days=14)).isoformat(), (today + dt.timedelta(days=HOLIDAY_AHEAD)).isoformat()
     taiex = next((m for m in macro if m["key"] == "taiex"), None)
     return {"lastTradingDay": last_trading_day,
             "holidays": [h for h in hol or [] if lo <= h["date"] <= hi],
-            "holidaysOk": hol is not None,               # 休市表抓失敗時，網頁不把推斷出的休市標成「臨時」
+            "holidaysOk": bool(hol),               # 休市表抓失敗時，網頁不把推斷出的休市標成「臨時」
             "closures": detect_closures(today, now, last_trading_day,
                                         ((taiex or {}).get("time") or "")[:10] or None, hol or [])}
 
@@ -2460,7 +2599,7 @@ def restore_previous(base_url: str | None, out: Path, fallback: Path | None = No
             if str(e) == "meta.json" and not (fallback and (fallback / "meta.json").exists()):
                 log(f"{reason}（還沒部署過）→ 從頭抓取")
                 return None, "missing"
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             reason = str(e)[:160]
         log(f"無法取回網站上的上一份資料（{reason}）")
         for f in out.iterdir():                              # 清掉下載到一半的檔案
@@ -2478,7 +2617,7 @@ def restore_previous(base_url: str | None, out: Path, fallback: Path | None = No
                 (out / rel).write_bytes(raw)
             log(f"改用 Actions 快取裡的上一份資料（{meta.get('macroAt') or meta.get('generatedAt')}）")
             return meta, "cache"
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             log(f"快取也無法使用（{str(e)[:120]}）")
             for f in out.iterdir():
                 shutil.rmtree(f) if f.is_dir() else f.unlink()
@@ -2573,7 +2712,6 @@ def main(argv: list[str] | None = None) -> int:
         "full：個股資料全部重抓（收盤後）｜auto：個股只抓新加入的，其餘沿用網站上的版本，行情與總經照常更新｜"
         "macro：只更新總經｜smart：依時間與上次完整更新自動選擇（排程用）。"
         "auto / macro / smart 需要 --base-url，取不到網站資料時自動改成 full"))
-    ap.add_argument("--macro-only", action="store_true", help="同 --mode macro")
     ap.add_argument("--base-url", help="已部署網站的網址，例如 https://<帳號>.github.io/<repo>/。"
                                        "full 模式也建議提供：額度用完時，沒抓到的個股沿用網站上的版本")
     ap.add_argument("--fallback-dir", help="網站取不到時改用的上一份資料（GitHub Actions 快取）")
@@ -2582,19 +2720,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--plan", action="store_true",
                     help="只決定這次要做什麼（smart 模式可能是 skip），寫到 GitHub Actions 步驟輸出後結束")
     args = ap.parse_args(argv)
-    mode = "macro" if args.macro_only else args.mode
+    mode = args.mode
 
     if args.plan:
         meta = None
         if args.base_url:
             try:
                 meta = json.loads(_get_site(args.base_url, "meta.json", int(time.time())))
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 log(f"plan：取不到 meta.json（{str(e)[:100]}）")
         now = clock(dt.date.fromisoformat(args.today)) if args.today else now_tpe()
         try:
             planned, why = plan_mode(mode, now, meta)
-        except Exception as e:  # noqa: BLE001 — 判斷失敗就照原本的方式跑，不要讓整次執行失敗
+        except Exception as e:  # 判斷失敗就照原本的方式跑，不要讓整次執行失敗
             planned, why = mode, f"判斷失敗（{str(e)[:80]}），照原模式執行"
         log(f"plan: {planned}（{why}）")
         if planned == "skip":
@@ -2636,32 +2774,11 @@ def main(argv: list[str] | None = None) -> int:
     log(f"start: mode={mode} today={today} watchlist={len(watchlist)} "
         f"token={'yes' if token else 'no (anonymous quota)'}")
 
-    # 1) 全市場（免 token）— 證交所 OpenAPI 與櫃買 OpenAPI 可平行；T86 走 www 站需節流
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        f_twq = pool.submit(report.run, "twse_quotes",
-                            lambda: parse_twse_quotes(tx.get_json(f"{TWSE_OPENAPI}/exchangeReport/STOCK_DAY_ALL")),
-                            lambda r: len(r[0]))
-        f_twv = pool.submit(report.run, "twse_valuation",
-                            lambda: parse_twse_valuation(tx.get_json(f"{TWSE_OPENAPI}/exchangeReport/BWIBBU_ALL")))
-        f_t86 = pool.submit(report.run, "twse_inst", lambda: fetch_t86(tx, today), lambda r: len(r[0]))
-        f_tpq = pool.submit(report.run, "tpex_quotes",
-                            lambda: parse_tpex_quotes(tx.get_json(f"{TPEX_OPENAPI}/tpex_mainboard_quotes")),
-                            lambda r: len(r[0]))
-        f_tpv = pool.submit(report.run, "tpex_valuation",
-                            lambda: parse_tpex_valuation(tx.get_json(f"{TPEX_OPENAPI}/tpex_mainboard_peratio_analysis")))
-        f_tpi = pool.submit(report.run, "tpex_inst",
-                            lambda: parse_tpex_inst(tx.get_json(f"{TPEX_OPENAPI}/tpex_3insti_daily_trading")))
-        twse_q, twse_date = f_twq.result() or ({}, None)
-        twse_v = f_twv.result() or {}
-        t86, t86_date = f_t86.result() or ({}, None)
-        tpex_q, tpex_date = f_tpq.result() or ({}, None)
-        tpex_v = f_tpv.result() or {}
-        tpex_i = f_tpi.result() or {}
-
-    market_rows = build_market(twse_q, twse_v, t86) | build_market(tpex_q, tpex_v, tpex_i)
-    sizes = {"market.json": write_json(out / "market.json", {
-        "asOf": {"twse": twse_date, "tpex": tpex_date, "inst": t86_date},
-        "cols": MARKET_COLS, "rows": market_rows})}
+    # 1) 全市場行情、本益比、三大法人（免 token）
+    mk = fetch_market(tx, report, out, today)
+    market_rows, twse_q, tpex_q = mk["rows"], mk["twse"], mk["tpex"]
+    last_day = max((d for d in (mk["asOf"]["twse"], mk["asOf"]["tpex"]) if d), default=None)   # 最近交易日
+    sizes = {"market.json": mk["size"]}
 
     # 2) FinMind：股票清單 → 總經 → 追蹤清單（402 額度用完時停止 FinMind，但照樣輸出其他資料）
     info_rows: list[dict] = []
@@ -2670,6 +2787,9 @@ def main(argv: list[str] | None = None) -> int:
         info_rows = report.run("finmind_info", lambda: finmind(tx, "TaiwanStockInfo")) or []
     except QuotaExceeded:
         quota_hit = True
+    if not info_rows:            # FinMind 失敗或額度用完：沿用上一份清單的產業別與興櫃股票
+        info_rows = [{"stock_id": c, "stock_name": n, "type": m, "industry_category": ind}
+                     for c, n, m, ind in (_read_json(out / "stocks.json") or {}).get("rows") or []]
     stock_list = build_stock_list(info_rows, twse_q, tpex_q)
     sizes["stocks.json"] = write_json(out / "stocks.json", {
         "asOf": today.isoformat(), "cols": ["code", "name", "market", "industry"], "rows": stock_list})
@@ -2725,7 +2845,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 全市場選股資料（證交所 / 櫃買開放資料，免 FinMind）
     screen = build_screen(tx, report, market_rows, stock_list,
-                          {"twse": twse_date, "tpex": tpex_date, "inst": t86_date}, out / "screen.json")
+                          {k: mk["asOf"][k] for k in ("twse", "tpex", "inst")}, out / "screen.json")
     # 集保股權分散（千張大戶）：每週一次，免 FinMind；併入選股表
     sizes.update(update_holders(tx, report, out, today, watchlist))
     # 借券賣出餘額：追蹤清單逐日累積、全市場最新一天併入選股表
@@ -2736,12 +2856,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # 美股：股價每次更新，SEC 財報只在 full 時重抓
     sizes.update(us_data.fetch_us(tx, report, out, us_watchlist, mode == "full", write_json,
-                                  now_tpe().isoformat(timespec="seconds"), SEC_USER_AGENT))
+                                  now_tpe().isoformat(timespec="seconds")))
 
     # 美股選股（S&P 500）：財報與股價每天更新一次（full）；其餘時間沿用網站上的上一份
     us_sc = out / "us" / "screen.json"
     if mode == "full" or not us_sc.exists():
-        sc = us_screen.build_us_screen(tx, report, today, us_watchlist)
+        sc = us_screen.build_us_screen(tx, report, today, us_watchlist, have_prev=us_sc.exists())
         if sc and sc["rows"]:
             sizes["us/screen.json"] = write_json(us_sc, sc)
     if us_sc.exists():
@@ -2762,7 +2882,7 @@ def main(argv: list[str] | None = None) -> int:
         "sources": report.items,
         "bytes": sizes,
     }
-    meta["market"] = market_block(tx, report, today, clock(today), twse_date or tpex_date, macro)
+    meta["market"] = market_block(tx, report, today, clock(today), last_day, macro, (prev or {}).get("market"))
     meta["macroAt"] = meta["generatedAt"]
     meta["usAt"] = meta["generatedAt"]           # 美股檔案的快取版本（夜間只更新美股與總經時，generatedAt 不變）
     # 上次完整更新時間（smart 模式據此判斷）；額度用完沒抓齊不算完成，下次會再做一次
@@ -2823,7 +2943,7 @@ def run_macro_only(tx, out: Path, prev: dict, today: dt.date, token: str | None,
     # 美股收盤在台北凌晨（冬令 05:00、夏令 04:00）→ 夜間也更新美股股價
     us_watchlist = us_watchlist or []
     sizes.update(us_data.fetch_us(tx, report, out, us_watchlist, False, write_json,
-                                  now_tpe().isoformat(timespec="seconds"), SEC_USER_AGENT))
+                                  now_tpe().isoformat(timespec="seconds")))
     report.items["finmind_watchlist"] = {   # 取代上一份的狀態（否則會一直顯示上次的「缺 N 檔」）
         "ok": len(files) == len(watchlist), "rows": len(files), "ms": 0,
         "note": "；".join(x for x in (
@@ -2831,8 +2951,9 @@ def run_macro_only(tx, out: Path, prev: dict, today: dt.date, token: str | None,
             f"缺 {len(watchlist) - len(files)} 檔" if len(files) < len(watchlist) else "",
             "FinMind 額度用完 (HTTP 402)，下次執行會補抓" if quota else "") if x)}
     sizes.update(write_macro(out, macro, fetch_bench(tx, report, read_bench(out), today, use_finmind=not quota)))
-    asof = json.loads((out / "market.json").read_text("utf-8")).get("asOf", {})
-    market = market_block(tx, report, today, clock(today), asof.get("twse") or asof.get("tpex"), macro,
+    asof = (_read_json(out / "market.json") or {}).get("asOf") or {}
+    last_day = max((d for d in (asof.get("twse"), asof.get("tpex")) if d), default=None)
+    market = market_block(tx, report, today, clock(today), last_day, macro,
                           prev.get("market"))
     now = now_tpe().isoformat(timespec="seconds")
     meta = {**prev,
@@ -2850,14 +2971,15 @@ def run_macro_only(tx, out: Path, prev: dict, today: dt.date, token: str | None,
     write_json(out / "meta.json", meta)
     assert_no_secret(out, token)
     ok = sum(1 for s in report.items.values() if s["ok"])
-    log(f"macro-only done: {ok}/{len(report.items)} macro sources ok, FinMind requests={tx.finmind_requests}")
+    log(f"macro done: {ok}/{len(report.items)} macro sources ok, FinMind requests={tx.finmind_requests}")
     return 0
 
 
 def _safe(fn: Callable[[], Any]) -> Any:
+    """執行 fn，失敗回傳 None（同一批裡某一檔失敗，不影響其他檔）"""
     try:
         return fn()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 

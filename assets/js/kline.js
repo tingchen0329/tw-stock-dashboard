@@ -66,7 +66,7 @@ export function klineChart(host, legend, { fmt, volFmt }) {
   const ma20 = line(css('--s2', '#eb6834'));
   const ma60 = line(css('--s3', '#1baf7a'));
   const vol = chart.addSeries(HistogramSeries, { priceFormat: { type: 'custom', formatter: volFmt }, priceLineVisible: false, lastValueVisible: false }, 1);
-  try { chart.panes()[1]?.setHeight(70); } catch { /* 舊版沒有 panes API：成交量與 K 線同一區 */ }
+  try { chart.panes()[1]?.setHeight(70); } catch { /* 設定失敗：成交量區維持預設高度，不影響圖表 */ }
 
   let byTime = new Map();
   let lastBar = null;

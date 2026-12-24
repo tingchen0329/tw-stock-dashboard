@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import us_data  # noqa: E402
+import us_data
 
 
 class CashFlow(unittest.TestCase):

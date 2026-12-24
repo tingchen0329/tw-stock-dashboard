@@ -22,7 +22,7 @@ const f2 = (v) => (isNum(v) ? (Math.round(v * 100) / 100).toLocaleString('en-US'
 const rowsOf = (t) => (t?.rows || []).map((r) => Object.fromEntries((t.cols || []).map((c, i) => [c, r[i]])));
 
 /** 台股一般股票漲跌幅限制 10%（加一點容許誤差：漲停價有升降單位進位） */
-export const TW_LIMIT_PCT = 10.5;
+const TW_LIMIT_PCT = 10.5;
 
 /**
  * @param {object} p
@@ -35,7 +35,7 @@ export const TW_LIMIT_PCT = 10.5;
  * @param {string|null} p.today    台北日期（判斷資料是否停更），預設用股價最後一天
  * @param {Array|null} p.actions   actions.json 這一檔的減資 / 變更面額 / 分割事件（恢復買賣日不算異常）
  */
-export const EPS_SHARE_TOL = 0.08;     // 各季 EPS 加總 vs 累計 EPS：差異在 8% 內視為股數變動造成（只提示）
+const EPS_SHARE_TOL = 0.08;     // 各季 EPS 加總 vs 累計 EPS：差異在 8% 內視為股數變動造成（只提示）
 
 /**
  * @param {object} [known]  已人工確認的項目 {檢查 key: 說明}（config/known_checks.json）：警告改為提示並附上說明

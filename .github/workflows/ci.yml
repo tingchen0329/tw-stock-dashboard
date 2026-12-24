@@ -22,6 +22,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Lint (unused code, common mistakes)
+        run: |
+          pip install -q ruff==0.17.8 vulture==2.16
+          ./scripts/lint.sh
+
       - name: Unit tests (Python + JS)
         run: |
           pip install -q -r tests/requirements.txt   # TA-Lib（指標驗證）、Hypothesis（性質測試）

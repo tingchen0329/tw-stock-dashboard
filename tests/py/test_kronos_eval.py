@@ -4,7 +4,6 @@ Kronos 回溯驗證（scripts/kronos_eval.py）：指標、時間點、合併、
 只用標準函式庫；需要 torch 的實際推論測試只有在環境變數 KRONOS_DIR 指向 Kronos 原始碼時才跑：
     KRONOS_DIR=/path/to/Kronos python -m unittest tests.py.test_kronos_eval
 """
-import argparse
 import json
 import math
 import os
@@ -17,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-import kronos_eval as ke  # noqa: E402
+import kronos_eval as ke
 
 
 def fake_kline(n_tw=12, n_us=6, days=700, seed=1):
