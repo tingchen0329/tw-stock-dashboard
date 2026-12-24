@@ -14,3 +14,7 @@ node_modules/
 # 系統
 .DS_Store
 Thumbs.db
+
+# 檢查工具的快取
+.ruff_cache/
+.hypothesis/

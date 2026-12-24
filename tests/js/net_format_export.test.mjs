@@ -32,9 +32,13 @@ test('快取：ttl 內不重抓', async () => {
   assert.equal(c.n, 1);
 });
 
-test('逾時會中止請求', async () => {
+test('逾時會中止請求，而且和「使用者取消」分得出來（否則頁面會一直停在載入中）', async () => {
   _resetCache();
-  await assert.rejects(fetchJSON('u3', { fetchImpl: okFetch({}, 500), timeout: 30 }), (e) => e.name === 'AbortError');
+  await assert.rejects(fetchJSON('u3', { fetchImpl: okFetch({}, 500), timeout: 30 }), (e) => e.name !== 'AbortError' && /連線逾時/.test(e.message));
+  const ctrl = new AbortController();
+  const p = fetchJSON('u3b', { fetchImpl: okFetch({}, 500), signal: ctrl.signal });
+  ctrl.abort();
+  await assert.rejects(p, (e) => e.name === 'AbortError');
 });
 
 test('HTTP 錯誤帶狀態碼（402 = FinMind 額度用完）', async () => {

@@ -40,7 +40,7 @@ export function quantile(sorted, p) {
 }
 
 /** v 在 values 中的百分位（0–100）：有多少比例 ≤ v */
-export function percentileRank(values, v) {
+function percentileRank(values, v) {
   const xs = values.filter(isNum);
   if (!xs.length || !isNum(v)) return null;
   return (xs.filter((x) => x <= v).length / xs.length) * 100;
@@ -273,7 +273,7 @@ export function riskStats(ps, bench) {
 }
 
 /** 均線排列判斷 */
-export function maAlignment(m5, m20, m60, m240) {
+function maAlignment(m5, m20, m60, m240) {
   if (![m5, m20, m60].every(isNum)) return '資料不足';
   const longOk = !isNum(m240);
   if (m5 > m20 && m20 > m60 && (longOk || m60 > m240)) return isNum(m240) ? '多頭排列（5>20>60>240）' : '多頭排列（5>20>60）';
@@ -282,7 +282,7 @@ export function maAlignment(m5, m20, m60, m240) {
 }
 
 /** 技術面摘要 */
-export function technicals(ps) {
+function technicals(ps) {
   const { close, high, low, dates } = ps;
   const n = close.length;
   if (n < 30) return null;
@@ -361,7 +361,7 @@ export function peRiver(ps, perTable) {
 
 /* ───────────── 月營收 ─────────────
    重要：FinMind 的 date 是「次月 1 日」（例：2026-10-01 代表 9 月營收），
-   月份必須用 revenue_year / revenue_month（舊版用 date，所以月份全部晚一個月）。 */
+   月份必須用 revenue_year / revenue_month（date 是公布月份，會晚一個月）。 */
 
 export function revenueStats(table) {
   const list = rows(table)
@@ -454,7 +454,7 @@ export function marginStats(table) {
 }
 
 /** 外資持股比例 */
-export function holdingStats(table) {
+function holdingStats(table) {
   const rs = rows(table)
     .map((r) => ({ d: r.date, v: toNum(r.ForeignInvestmentSharesRatio) }))
     .filter((r) => isNum(r.v))
@@ -737,11 +737,6 @@ export function fundamentals(incomeTable, balanceTable) {
 /* ───────────── 集保股權分散（千張大戶） ───────────── */
 
 /**
- * holders.json 的一檔 → 千張大戶持股、週變化、股東人數變化
- * 集保每週更新一次、只提供最新一週，所以歷史是本站從開始抓的那週起自己累積的（weeks 週）。
- * @param {{cols:string[], rows:Object<string, Array[]>, source?:string}} holders
- */
-/**
  * 籌碼集中度（週）：千張大戶比例與 10 張以下散戶比例「反向」變動才判定，
  * 變動太小（< 0.05 個百分點）視為持平，避免把雜訊當訊號
  */
@@ -757,22 +752,13 @@ export function concentration(bigChg, retailChg, eps = 0.05) {
  * days = 餘額 ÷ 近 20 日平均成交量：全部回補大約要幾天的成交量（越高代表空方部位相對越重）
  */
 export function sblStats(sbl, code, ps = null) {
-  const cols = sbl?.cols || ['date', 'bal', 'prev', 'sell', 'ret', 'short'];
-  const obj = (r) => Object.fromEntries(cols.map((c, i) => [c, r?.[i] ?? null]));
-  let xs;
-  let cur;
-  if (sbl?.format === 2) {                       // v2：共用日期 + 餘額序列 + 最新一列
-    const bal = sbl.bal?.[code];
-    if (!bal || !sbl.last?.[code]) return null;
-    xs = sbl.dates.map((date, i) => ({ date, bal: bal[i] })).filter((x) => isNum(x.bal));
-    cur = obj(sbl.last[code]);
-    if (!xs.length || last(xs).date !== cur.date) xs.push({ date: cur.date, bal: cur.bal });
-  } else {
-    const list = sbl?.rows?.[code];
-    if (!list?.length) return null;
-    xs = list.map(obj);
-    cur = last(xs);
-  }
+  // sbl.json：dates 所有股票共用、bal 是與 dates 對齊的餘額序列、last 是最新一天的完整一列
+  const bal = sbl?.bal?.[code];
+  const row = sbl?.last?.[code];
+  if (!bal || !row) return null;
+  const xs = sbl.dates.map((date, i) => ({ date, bal: bal[i] })).filter((x) => isNum(x.bal));
+  const cur = Object.fromEntries(sbl.cols.map((c, i) => [c, row[i] ?? null]));
+  if (!xs.length || last(xs).date !== cur.date) xs.push({ date: cur.date, bal: cur.bal });
   const ago = (n) => (xs.length > n ? xs[xs.length - 1 - n] : null);
   const d = (b) => (b && isNum(cur.bal) && isNum(b.bal) ? cur.bal - b.bal : null);
   const vols = (ps?.volume ?? []).slice(-20).filter(isNum);
@@ -805,11 +791,15 @@ export function alertFor(alerts, code, today = null) {
 }
 export const ALERT_LABEL = { disposal: '處置', watch: '可能處置', notice: '注意', past: '曾處置' };
 
+/**
+ * holders.json 的一檔 → 千張大戶持股、週變化、股東人數變化
+ * 集保每週更新一次、只提供最新一週，所以歷史是本站從開始抓的那週起自己累積的（weeks 週）。
+ * @param {{cols:string[], rows:Object<string, Array[]>, source?:string}} holders
+ */
 export function holderStats(holders, code) {
   const list = holders?.rows?.[code];
   if (!list?.length) return null;
-  const cols = holders.cols || ['date', 'p1000', 'p400', 'n1000', 'holders'];
-  const xs = list.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
+  const xs = list.map((r) => Object.fromEntries(holders.cols.map((c, i) => [c, r[i]])));
   const cur = last(xs);
   const ago = (n) => (xs.length > n ? xs[xs.length - 1 - n] : null);
   const diff = (b, k) => (b && isNum(cur[k]) && isNum(b[k]) ? cur[k] - b[k] : null);
@@ -893,7 +883,8 @@ export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = nu
     pb: pos(mkt?.pb) ?? pos(toNum(perLast?.PBR)),
     yield: mkt?.yield ?? toNum(perLast?.dividend_yield),
     source: isNum(mkt?.pe) || isNum(mkt?.pb) ? (SOURCE[info.market] ?? '證交所') : perLast ? 'FinMind' : null,
-    asOf: isNum(mkt?.pe) || isNum(mkt?.pb) ? officialDate : perLast?.date ?? null,
+    // 本益比與行情的更新時間不同，各自有日期（舊資料沒有 twsePe / tpexPe → 用行情日期）
+    asOf: isNum(mkt?.pe) || isNum(mkt?.pb) ? (info.market === 'tpex' ? asOf.tpexPe : asOf.twsePe) ?? officialDate : perLast?.date ?? null,
   };
 
   const inst = instStats(tables.inst);
@@ -901,7 +892,7 @@ export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = nu
   // 上市股的法人資料來自證交所 T86（有自己的日期）；上櫃股來自櫃買中心（與行情同日）
   const today = mkt && isNum(mkt.foreign)
     ? info.market === 'tpex'
-      ? { foreign: mkt.foreign, trust: mkt.trust, dealer: mkt.dealer, total: mkt.inst, date: officialDate, source: '櫃買中心' }
+      ? { foreign: mkt.foreign, trust: mkt.trust, dealer: mkt.dealer, total: mkt.inst, date: asOf.tpexInst || officialDate, source: '櫃買中心' }
       : { foreign: mkt.foreign, trust: mkt.trust, dealer: mkt.dealer, total: mkt.inst, date: asOf.inst || officialDate, source: '證交所 T86' }
     : inst ? { ...inst.latest, source: 'FinMind' } : null;
 

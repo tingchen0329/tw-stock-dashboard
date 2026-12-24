@@ -1,0 +1,15 @@
+# Python 檢查規則：只抓真正的問題（未定義、沒用到、重複定義、常見錯誤），不管排版。執行：./scripts/lint.sh
+target-version = "py312"
+line-length = 160
+extend-exclude = ["_site", "data"]
+
+[lint]
+select = [
+  "F", "E7", "E9", "PLE",       # 未定義 / 沒用到 / 重複定義、語法錯誤
+  "ARG001",                     # 函式參數沒用到
+  "B006", "B015", "B018", "B020", "B033",   # 可變預設值、沒有作用的比較或運算式、迴圈變數覆蓋、集合重複值
+]
+ignore = ["E701", "E702", "E731", "E741"]   # 一行多個敘述、lambda 指定、短變數名：風格問題，不影響正確性
+
+[lint.per-file-ignores]
+"tests/**" = ["ARG001"]         # 測試替身的參數必須和本尊一致

@@ -47,7 +47,7 @@ const plain = (text) => h('span', { class: text === F.NA ? 'muted' : '' }, text)
 const TREND = { 1: ['多頭', 'up'], '-1': ['空頭', 'down'], 0: ['糾結', 'flat'] };
 
 /** 欄位定義：key 用來排序（sort: false 不可排序），tip 是滑鼠提示，cell 產生內容 */
-export const COLUMNS = [
+const COLUMNS = [
   {
     key: 'code', label: '股票',
     cell: (r) => [h('b', {}, r.code), h('span', { class: 'name' }, r.name),
@@ -101,7 +101,7 @@ export function sortRows(rows, key, dir) {
   });
 }
 
-export const FILTERS = [
+const FILTERS = [
   ['all', '全部', () => true],
   ['stock', '個股', (r) => !r.etf],
   ['etf', 'ETF', (r) => r.etf],

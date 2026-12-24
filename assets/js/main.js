@@ -32,10 +32,10 @@ const state = {
   byCode: new Map(),
   current: null,      // { code, summary, ctrl, cleanup, range, tables, meta }
   range: '1Y',
-  peerData: {},
+  peerData: {},       // 同業比較：{ tw: screen.json, us: us/screen.json }，第一次打開個股頁才下載
   usIndex: [],        // 美股搜尋索引（追蹤清單 + S&P 500），第一次切到美股時建立
   usActive: '',
-  usDay: null,      // 同業比較：{ tw: screen.json, us: us/screen.json }，第一次打開個股頁才下載
+  usDay: null,        // 美股資料日期（美東）
   macroRange: '3M',
   aiUrl: null,        // AI 報告代理網址（assets/ai.json）
 };
@@ -73,13 +73,13 @@ function banner(text, cls = '') {
   $('banners').append(h('p', { class: `banner ${cls}` }, text));
 }
 
+/** 判斷「處置中」用的日期：正式資料用今天；示範資料（日期是固定的過去）用資料日 */
+const alertDay = () => (state.boot?.meta?.demo ? state.boot.alerts?.asOf : null) || F.todayTPE();
+
 /**
  * 追蹤清單的注意 / 處置提醒（頁首橫幅）：處置中或即將處置、注意次數接近處置標準、最近一個交易日被公布注意
  * 只列追蹤清單上的股票；點代號開個股頁
  */
-/** 判斷「處置中」用的日期：正式資料用今天；示範資料（日期是固定的過去）用資料日 */
-const alertDay = () => (state.boot?.meta?.demo ? state.boot.alerts?.asOf : null) || F.todayTPE();
-
 function alertBanner(alerts, watchlist) {
   if (!alerts) return;
   const today = alertDay();
@@ -184,7 +184,7 @@ function wireSearch() {
       const raw = input.value.trim();
       if (chosen) pickAny(chosen);
       else if (!isUs() && /^\d{4,6}$/.test(raw)) pick(raw);                       // 清單外的代號也試著查
-      else if (isUs() && /^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(raw)) pickAny({ code: raw.toUpperCase(), market: 'us' });
+      else if (isUs() && /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(raw)) pickAny({ code: raw.toUpperCase(), market: 'us' });
     }
   });
   // 失焦延遲關閉：讓滑鼠點選結果有時間觸發；重新聚焦時取消
@@ -321,7 +321,7 @@ function showOverview() {
   // 注意 / 處置用最新的 alerts.json 重算（總覽表在部署時產生，夜間更新可能只更新了公告）
   const today = alertDay();
   const ov = boot.overview && boot.alerts
-    ? { ...boot.overview, rows: boot.overview.rows.map((r) => ({ ...r, alert: alertFor(boot.alerts, r.code, today)?.level ?? null })) }
+    ? { ...boot.overview, rows: (boot.overview.rows ?? []).map((r) => ({ ...r, alert: alertFor(boot.alerts, r.code, today)?.level ?? null })) }
     : boot.overview;
   renderOverview($('stock'), ov, { onPick: pick });
 }
@@ -519,16 +519,49 @@ async function showUsStock(sym) {
   }
 }
 
-const route = () => {
-  const c = decodeURIComponent(location.hash.slice(1));
-  if (c === 'us') showUsOverview();
-  else if (c === 'us-screen') showUsScreen();
-  else if (c.startsWith('us/')) showUsStock(c.slice(3).toUpperCase());
-  else if (c === 'overview') showOverview();
-  else if (c === 'screen') showScreen();
-  else if (c === 'kronos') showKronos();
-  else if (c) showStock(c);
-};
+/** 首頁：追蹤清單總覽；還沒有總覽資料時開第一檔 */
+function showHome() {
+  const { meta, overview } = state.boot;
+  return overview?.rows?.length || !meta.watchlist?.[0] ? showOverview() : showStock(meta.watchlist[0]);
+}
+
+/** 網址 # 後面的內容 → 要開的頁面 */
+function openPage(hash) {
+  let c = '';
+  try { c = decodeURIComponent(hash); } catch { /* 網址編碼不完整（例如被截斷的連結）→ 回首頁 */ }
+  if (!c) return showHome();                 // 從首頁點進個股後按「上一頁」，網址會變回沒有 #
+  if (c === 'us' || c === 'us/') return showUsOverview();
+  if (c === 'us-screen') return showUsScreen();
+  if (c.startsWith('us/')) return showUsStock(c.slice(3).toUpperCase());
+  if (c === 'overview') return showOverview();
+  if (c === 'screen') return showScreen();
+  if (c === 'kronos') return showKronos();
+  const code = c.toUpperCase();
+  if (state.byCode.has(code) || /^\d{4,6}[A-Z]?$/.test(code)) return showStock(code);
+  return showNotFound(c);                    // 不像股票代號：不要拿去查 FinMind（會浪費免費額度）
+}
+
+function showNotFound(text) {
+  state.current?.ctrl.abort();
+  state.current?.cleanup?.();
+  state.current = null;
+  markCurrentChip('');
+  markMarket(false);
+  document.title = '找不到頁面｜台股研究台';
+  $('stock').replaceChildren(h('p', { class: 'banner warn' }, `找不到「${text}」。請用上方搜尋框輸入股票代號或名稱，或`, h('a', { href: '#overview' }, '回總覽'), '。'));
+}
+
+/** 換頁。頁面程式出錯時顯示說明，不要整頁空白或一直停在「載入中」 */
+async function route() {
+  const hash = location.hash.slice(1);
+  try {
+    await openPage(hash);
+  } catch (e) {
+    console.error(e);
+    if (location.hash.slice(1) !== hash) return;      // 已經換到別頁
+    $('stock').replaceChildren(h('p', { class: 'banner warn' }, `這個頁面發生錯誤（${e.message}）。請重新整理；如果一直出現，可能是資料檔格式有問題，下次更新後會恢復。`));
+  }
+}
 
 /* ───────── 總經歷史 ───────── */
 
@@ -538,8 +571,10 @@ async function openMacro(item) {
   $('macro-title').textContent = `${item.label}｜歷史紀錄`;
   body.replaceChildren(h('p', { class: 'note' }, '載入中…'));
   dlg.showModal();
+  const ticket = state.macroTicket = Symbol(item.key);
   let hist = null;
   try { hist = (await loadMacroHist())?.items?.[item.key] ?? null; } catch { /* 顯示「沒有歷史資料」 */ }
+  if (state.macroTicket !== ticket || !dlg.open) return;     // 載入途中關掉、或又開了另一張卡片 → 不要畫到別人的視窗
   let cleanup = () => {};
   const draw = (range) => {
     cleanup();
@@ -668,9 +703,7 @@ async function boot() {
   renderMacro($('macro'), b.macro?.items, openMacro);
 
   window.addEventListener('hashchange', route);
-  if (location.hash.length > 1) route();
-  else if (b.overview?.rows?.length) showOverview();         // 首頁：追蹤清單總覽
-  else if (b.meta.watchlist?.[0]) showStock(b.meta.watchlist[0]);
+  route();
 }
 
 boot();

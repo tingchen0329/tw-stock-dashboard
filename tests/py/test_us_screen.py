@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import us_screen as us  # noqa: E402
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fetch_data as fd
+import us_screen as us
 
 
 class UsScreen(unittest.TestCase):
@@ -43,6 +47,31 @@ class UsScreen(unittest.TestCase):
         self.assertIsNone(m["revYoY"])
         self.assertIsNone(m["epsTTM"])
         self.assertIsNone(m["roe"])
+
+    def test_keeps_previous_when_most_sources_fail(self):
+        """Yahoo 限流或 SEC 失敗、大多沒抓到 → 有上一份時不更新；第一次建立（沒有上一份）才照樣輸出"""
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run([sys.executable, str(ROOT / "tests/fixtures/make_fixtures.py"), d], check=True, capture_output=True)
+            base = fd.FixtureTransport(Path(d))
+
+            def run(broken, have_prev):
+                class Tx:
+                    def get_text(_, url, kind="public"):
+                        return base.get_text(url, kind)
+
+                    def get_json(_, url, params=None, kind="public"):
+                        if broken and broken in url:
+                            raise RuntimeError("HTTP Error 429")
+                        return base.get_json(url, params, kind)
+                r = fd.SourceReport()
+                return us.build_us_screen(Tx(), r, dt.date(2026, 10, 19), ["NVDA"], have_prev=have_prev), r
+            ok, _ = run("", True)
+            self.assertGreater(len(ok["rows"]), 0)
+            for broken in ("yahoo", "data.sec.gov"):
+                sc, r = run(broken, True)
+                self.assertIsNone(sc, broken)
+                self.assertIn("沿用上一份", r.items["us_screen_prices"]["note"])
+            self.assertIsNotNone(run("yahoo", False)[0])
 
 
 if __name__ == "__main__":

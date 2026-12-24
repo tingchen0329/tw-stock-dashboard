@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import fetch_data as fd  # noqa: E402
-import us_data  # noqa: E402
+import fetch_data as fd
+import us_data
 
 try:
     from hypothesis import given, settings, strategies as st

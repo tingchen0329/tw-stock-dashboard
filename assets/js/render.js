@@ -2,7 +2,7 @@
  * 畫面渲染（只負責「資料 → DOM」，不抓資料、不保存狀態）
  *
  * 安全：全部用 h() 建立節點、textContent 寫入文字。
- *       股票名稱、產業別都來自外部 API，絕不經過 innerHTML（舊版有 XSS 風險）。
+ *       股票名稱、產業別都來自外部 API，絕不經過 innerHTML（避免惡意名稱變成程式碼）。
  */
 
 import * as F from './format.js';
@@ -79,7 +79,7 @@ export function renderWatchlist(host, items, onPick) {
 }
 
 /** 總經數值的顯示格式（卡片與歷史視窗共用） */
-export function macroFmt(key, v) {
+function macroFmt(key, v) {
   if (key === 'fed' || key === 'us10y' || key === 'keep' || key === 'pcr') return F.pct(v, 2);
   if (key === 'margin' || key === 'fut_oi') return F.num(v, 0);
   if (key === 'usdtwd') return F.num(v, 3);
@@ -110,9 +110,7 @@ export function renderMacro(host, items, onOpen) {
   );
 }
 
-/** 卡片上的漲跌：一般顯示 %；本身就是百分比的項目（擔保維持率）顯示差幾「點」（百分點），避免「%的%」 */
-const isPP = (m) => m.unit === '%';
-/** 漲跌用「差額」而不是 %：百分比項目（點）、口數（可能由負轉正，% 沒有意義） */
+/** 漲跌用「差額」而不是 %：本身就是百分比的項目（擔保維持率，差幾「點」）、口數（可能由負轉正，% 沒有意義） */
 const absU = (m) => m.unit === '%' || m.unit === '口';
 const unitWord = (m) => (m.unit === '口' ? '口' : '點');
 const unitDp = (m) => (m.unit === '口' ? 0 : 2);
@@ -351,7 +349,7 @@ function holderChart(hs, info, charts) {
     ariaLabel: `${info.name}千張大戶持股比例，近 ${hs.weeks} 週`,
   });
   charts.push(ch);
-  // 10 張以下散戶比例（v7.2 起累積；刻度與大戶差很多，分開畫）
+  // 10 張以下散戶比例（刻度與大戶差很多，分開畫）
   const n10 = hs.series.p10.filter(F.isNum).length;
   let box2 = null;
   if (n10 >= 3) {
@@ -379,12 +377,6 @@ function legend(items) {
 
 const RANGES = [['3M', 63, '3 個月'], ['6M', 126, '6 個月'], ['1Y', 250, '1 年'], ['3Y', Infinity, '3 年']];
 
-/**
- * @param {HTMLElement} host
- * @param {object} s       analytics.summarize() 結果
- * @param {object} state   { range, pending:boolean, errors, source, fetchedAt, onRange, onPrompt, onCSV, onXLSX }
- * @returns {Function} cleanup（移除圖表的 ResizeObserver）
- */
 /** 自由現金流殖利率 = 近四季 FCF ÷ 市值（收盤 × 流通股數） */
 function fcfYield(fcf, price, shares) {
   if (![fcf, price, shares].every(F.isNum) || price <= 0 || shares <= 0) return 'N/A';
@@ -483,6 +475,13 @@ function renderInsider(x, state) {
       `${t.ad === 'D' ? '-' : '+'}${F.num(t.shares, 0)}`, F.isNum(t.price) && t.price ? `$${F.num(t.price, 2)}` : 'N/A', F.num(t.after, 0)]), { label: '最近 20 筆申報明細' }));
 }
 
+/**
+ * 個股頁（台股、美股共用）
+ * @param {HTMLElement} host
+ * @param {object} s       analytics.summarize() 結果
+ * @param {object} state   { range, pending:boolean, errors, source, fetchedAt, onRange, onPrompt, onCSV, onXLSX }
+ * @returns {Function} cleanup（移除圖表的 ResizeObserver）
+ */
 export function renderStock(host, s, state) {
   const charts = [];
   const { info, price: px, valuation: v, tech: t, river: rv, revenue: rev, inst, instToday: it, margin: mg, holding: hd, fundamentals: f } = s;

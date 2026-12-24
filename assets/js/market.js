@@ -112,7 +112,7 @@ export function etToDate(iso, minutes) {
   return new Date(t);
 }
 
-export function usClosedReason(iso) {
+function usClosedReason(iso) {
   const wd = new Date(iso + 'T00:00:00Z').getUTCDay();
   if (wd === 0 || wd === 6) return '週末';
   return NYSE_HOLIDAYS[iso] || null;

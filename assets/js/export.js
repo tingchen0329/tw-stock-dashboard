@@ -1,9 +1,8 @@
 /**
  * 匯出 CSV / Excel (.xlsx)
  *
- * 舊版每次開頁都從 CDN 載入 SheetJS（約 900 KB，且阻塞頁面渲染）。
- * 新版自己產生 .xlsx：.xlsx 本質上是「幾個 XML 檔案打包成 zip」，
- * 用不壓縮的 zip (STORE) 寫出即可，整段程式約 120 行，零外部依賴。
+ * 自己產生 .xlsx，不載入外部套件：.xlsx 本質上是「幾個 XML 檔案打包成 zip」，
+ * 用不壓縮的 zip (STORE) 寫出即可，整段程式約 120 行。
  * 產出的檔案已用 Python openpyxl 驗證可正確開啟（tests/py/test_xlsx.py）。
  */
 
@@ -41,7 +40,7 @@ export function crc32(bytes) {
 }
 
 /** 不壓縮的 zip：files = [{name, data:Uint8Array}] → Uint8Array */
-export function zipStore(files) {
+function zipStore(files) {
   const chunks = [];
   const central = [];
   let offset = 0;

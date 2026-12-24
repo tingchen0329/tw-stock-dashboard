@@ -16,7 +16,6 @@ import datetime as dt
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
 
 SP500_CSV = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 SEC_FRAME = "https://data.sec.gov/api/xbrl/frames/us-gaap/{tag}/{unit}/{period}.json"
@@ -90,7 +89,7 @@ def metrics(q: dict[str, dict[tuple[int, int], float]], qs: list[tuple[int, int]
     i = qs.index(latest)
     ago = qs[i + 4] if i + 4 < len(qs) else None
     last4 = qs[i:i + 4]
-    pct = lambda a, b: round((a / b - 1) * 100, 2) if a is not None and b not in (None, 0) and b > 0 else None  # noqa: E731
+    pct = lambda a, b: round((a / b - 1) * 100, 2) if a is not None and b not in (None, 0) and b > 0 else None
     eps_ttm = round(sum(eps[k] for k in last4), 4) if all(k in eps for k in last4) else None
     ni_ttm = sum(ni[k] for k in last4) if all(k in ni for k in last4) else None
     return {
@@ -120,7 +119,11 @@ def price_info(payload: dict) -> dict | None:
             "div": div_ttm}
 
 
-def build_us_screen(tx, report, today: dt.date, extra: list[str]) -> dict | None:
+def build_us_screen(tx, report, today: dt.date, extra: list[str], have_prev: bool = False) -> dict | None:
+    """
+    S&P 500 選股表。回傳 None = 這次不更新。
+    have_prev：網站上已有上一份。Yahoo 限流或 SEC 失敗、抓到不到一半時，寧可沿用上一份，不用一堆空白蓋掉它。
+    """
     text = report.run("us_universe", lambda: tx.get_text(SP500_CSV), count=lambda t: t.count("\n") if t else 0)
     universe = load_universe(text or "")
     if not universe:
@@ -133,7 +136,7 @@ def build_us_screen(tx, report, today: dt.date, extra: list[str]) -> dict | None
         key, tag, unit, p = job
         try:
             return job, frame_values(tx.get_json(SEC_FRAME.format(tag=tag, unit=unit, period=p), kind="sec"))
-        except Exception:  # noqa: BLE001 — 尚未有資料的季（例如剛結束的一季）會 404
+        except Exception:  # 尚未有資料的季（例如剛結束的一季）會 404
             return job, {}
 
     def all_frames():
@@ -156,12 +159,16 @@ def build_us_screen(tx, report, today: dt.date, extra: list[str]) -> dict | None
     def px(sym):
         try:
             return sym, price_info(tx.get_json(f"{YAHOO_CHART}{sym}", {"range": "1y", "interval": "1d", "events": "div"}))
-        except Exception:  # noqa: BLE001
+        except Exception:                              # 個別股票失敗 → 那一列股價留空；整體失敗太多由下面的 have_prev 處理
             return sym, None
+
     def all_prices():
         with ThreadPoolExecutor(max_workers=8) as pool:
             return dict(pool.map(px, symbols))
     prices = report.run("us_screen_prices", all_prices, count=lambda d: sum(1 for v in d.values() if v))
+    if have_prev and (sum(1 for v in (prices or {}).values() if v) < len(symbols) / 2 or not any(quarterly.values())):
+        report.items["us_screen_prices"].update(ok=False, note="股價或財報大多沒抓到，沿用上一份美股選股表")
+        return None
 
     rows = []
     for sym in symbols:
