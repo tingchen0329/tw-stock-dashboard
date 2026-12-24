@@ -5,6 +5,19 @@
 
 **網站**：https://tingchen0329.github.io/tw-stock-dashboard/
 
+## 教學影片（3 分 20 秒，中文旁白 + 字幕）
+
+[![按一下播放教學影片](docs/media/tutorial-cover.webp)](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4)
+
+| 點時間直接跳到那一段 | | |
+|---|---|---|
+| [0:00](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=0) 開場 | [0:13](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=13) 總覽 | [0:41](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=41) 大盤與國際行情 |
+| [0:50](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=50) 搜尋 | [1:00](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=60) 個股頁 | [1:46](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=106) 資料驗證 |
+| [1:54](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=114) AI 分析與下載 | [2:12](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=132) 選股與回測 | [2:31](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=151) 美股 |
+| [2:36](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=156) 換成自己的清單 | [2:55](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=175) 更新時間 | [3:06](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4#t=186) 自己架一個 |
+
+影片裡的行情是示範資料，不是真實價格；旁白是合成語音（ZipVoice，訓練資料限非商用，影片請勿用於商業宣傳）。
+
 ![淺色模式（示範資料）](docs/screenshot-light.webp)
 
 > 這份 README 前半段是**給初學者的完整設定教學**：照著做就能從零架好整個網站，不需要寫程式。
@@ -409,7 +422,7 @@ repo → **Settings** → **Secrets and variables** → **Actions** → **Secret
 | 項目 | 方案 | 費用 | 本專案用量 / 說明 |
 |---|---|---|---|
 | GitHub repo + Actions | Free（公開 repo） | NT$0 | 公開 repo 的標準 runner 不計分鐘數。每交易日 13 次，各約 0.5–3 分鐘。若改私有 repo，每月有 2,000 分鐘免費額度，本專案約用 500 分鐘 |
-| GitHub Pages | Free | NT$0 | 網站約 2 MB；軟上限 1 GB 容量、每月 100 GB 流量 |
+| GitHub Pages | Free | NT$0 | 網站約 2 MB，教學影片約 10 MB（按播放才下載）；軟上限 1 GB 容量、每月 100 GB 流量 |
 | 證交所 / 櫃買 OpenAPI | 政府開放資料 | NT$0 | 全市場行情、本益比、三大法人 |
 | Yahoo Finance chart API | 非官方、免費 | NT$0 | 指數、匯率、盤中價。無服務保證，偶爾限流 |
 | FinMind 註冊會員 | Free | NT$0 | 每小時 600 次；收盤後完整更新約 560 次（68 檔，含股利 / 現金流分批更新 15 檔），其他時段約 4–30 次。清單上限約 70 檔 |
@@ -514,6 +527,7 @@ assets/
   js/kronos.js                Kronos 驗證成績單
   js/export.js                CSV / XLSX
   js/format.js                數字與日期格式
+  media/tutorial.mp4          教學影片（README 連到網站上播放；字幕檔在 docs/media/）
 config/watchlist.csv          追蹤清單（Yahoo 自選股 CSV）
 config/us_watchlist.csv       美股追蹤清單
 tw-stock-ai-proxy/            AI 報告代理（Vercel Function：Gemini → Claude）

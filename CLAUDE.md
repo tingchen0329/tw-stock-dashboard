@@ -47,6 +47,7 @@ KRONOS_DIR=/path/to/Kronos python -m unittest tests.py.test_kronos_eval   # Kron
 - 借券賣出餘額：`fetch_data.update_sbl()`（證交所 `TWT93U` 走 twse_www 節流、櫃買 `www/zh-tw/margin/sbl?date=YYYY/MM/DD`；欄位 [8–13] 是借券賣出，[12] 當日餘額，股 → 張）→ `sbl.json`（`dates` + `bal` 序列 + `last` 最新一列，`sbl_pack()` / `sbl_rows_of()`；`days` 記錄查過的日子）、`sbl_all.json`（`add_sbl_cols()` 併入 screen.json）；`analytics.sblStats()`。
 - 選股回測：`assets/js/backtest.js`（`buildPanel()` 只用當時已公布的資料：月營收次月 10 日、季報 5/15 8/14 11/14 3/31；`runBacktest()` 網頁即時重算，`maxN` + `rank` 限制持有檔數；`randomBaseline()` 同檔數隨機選股 500 次，固定種子 `rng()`；`splitHalves()` 前後兩段、`deflatedSharpe()` 依 screen.js 記在 localStorage 的試過組數校正）。條件預設值在 `assets/js/presets.js`。
 - Kronos 驗證（第一階段，只有成績單）：`.github/workflows/kronos-eval.yml`（手動）→ `scripts/export_kline.mjs`（與網頁相同的還原 K 線）→ `scripts/kronos_eval.py`（restore / plan / predict / merge / attach / demo；只有 predict 需要 torch，其他只用標準函式庫）→ 快取 `kronos-eval-<run_id>` → deploy.yml 的 attach 放進 `kronos_eval.json` 並登記 `meta.bytes`、`meta.kronos`；網頁 `#kronos`（`assets/js/kronos.js`）。Kronos commit 與權重版本固定在 `KRONOS_COMMIT` / `MODELS`（改了要同步 workflow 的 ref）；合成 / 隨機權重結果只能 `--allow-test`。**網站不顯示 Kronos 預測**（第二階段才做，要先看成績單）。
+- 教學影片：`assets/media/tutorial.mp4`（隨網站部署，README 封面圖連到網站播放）、字幕與封面在 `docs/media/`。畫面改版後影片會過時，要重做時用示範資料錄製。
 - `config/watchlist.csv`：追蹤清單（Yahoo 自選股 CSV，順序即顯示順序）。約 70 檔是 FinMind 免費額度上限（`test_repo_watchlist_is_valid` 會檢查）。
 - 測試用清單是 `tests/fixtures/watchlist.json`（對應 fixtures 的合成資料），不是正式清單。
 
@@ -54,7 +55,7 @@ KRONOS_DIR=/path/to/Kronos python -m unittest tests.py.test_kronos_eval   # Kron
 - 來源抓失敗時沿用上一份的那一部分、日期照實標示，不可用空白蓋掉（`fault_inject.py` 會檢查）。
 - 測試不可用固定秒數等待（`wait_for_timeout`）判斷結果，改等條件成立（`wait_until()`、`locator.wait_for()`）；不可依賴今天的日期。
 - **FinMind token、Gemini / Claude 金鑰、Vercel 權杖絕不可出現在前端程式、網站輸出或 commit 中。** 只存在 GitHub Secrets 與本機環境變數。
-- `replaceChildren()` 不可直接傳 null（會變成「null」文字），先 `.filter(Boolean)`；`h()` 會自動略過 null。
+- `replaceChildren()` 不可直接傳 null（會變成「null」文字），先 `.filter(Boolean)`；`h()` 會自動略過 null（ESLint 會檢查直接傳條件式的寫法）。
 - 外部資料（股票名稱等）寫進 DOM 一律用 `textContent` / `render.js` 的 `h()`，不用 `innerHTML`。
 - 不要在 fetch_data.py 重複定義模組層級的名稱（v7.3 的 `STOCK_CODE` 曾覆蓋搜尋清單的同名規則）。
 - `index.html` 有 CSP（`script-src 'self'`）：不可加行內 `<script>` 或 `style="..."` 屬性。
