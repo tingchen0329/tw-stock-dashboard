@@ -1,6 +1,6 @@
 # 版本紀錄
 
-格式：[語意化版本](https://semver.org/lang/zh-TW/)。每個版本都有 git tag，可用 `git checkout v5.1.0` 回到舊版。
+格式：[語意化版本](https://semver.org/lang/zh-TW/)。commit 訊息以版本號開頭，可在 GitHub 的 Commits 找到對應版本。
 
 ## v7.7.0 — 2026-12-25
 
@@ -28,7 +28,7 @@
 - 每週維護流程寫在 `.claude/skills/weekly-maintenance/`
 
 刪除
-- 舊版 v5.1 的效能比較（`tests/bench/`、docs/PERFORMANCE.md，需要時可從 v7.6.0 取回）
+- 舊版 v5.1 的效能比較（`tests/bench/`、docs/PERFORMANCE.md，需要時可從 git 紀錄取回）
 - 舊資料格式（借券 v7.3、千張大戶 v7.1）的轉換程式：線上資料已全部是新格式
 - `--macro-only` 參數（同 `--mode macro`）、沒用到的變數、樣式、export；更新過時或放錯位置的註解
 

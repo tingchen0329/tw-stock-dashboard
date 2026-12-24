@@ -23,7 +23,8 @@ description: 這個 repo（tw-stock-dashboard）的定期維護流程：檢查�
 gh run list --workflow deploy.yml --created ">=$(date -u -d '7 days ago' +%F)" --limit 200 --json conclusion,createdAt,databaseId,event,displayTitle
 gh run view <id> --log-failed                       # 失敗的執行
 gh api repos/{owner}/{repo}/check-runs/<job id>/annotations   # 警告：哪個來源失敗、資料驗證
-gh pr list; gh run list --workflow ci.yml --limit 5
+gh api "repos/{owner}/{repo}/pulls?state=open" -q '.[]|"#\(.number) \(.title) \(.head.ref)"'       # 還沒合併的 PR
+gh run list --workflow ci.yml --limit 5
 ```
 
 - 失敗、被略過太多次、連續好幾天同一個來源失敗 → 找原因
@@ -35,7 +36,8 @@ gh pr list; gh run list --workflow ci.yml --limit 5
 ### 2. 自動檢查
 
 ```bash
-pip install -q -r tests/requirements.txt ruff vulture libfaketime playwright && python -m playwright install --with-deps chromium
+pip install -q -r tests/requirements.txt ruff vulture libfaketime
+python -c "import playwright" || { pip install -q playwright && python -m playwright install --with-deps chromium; }
 ./scripts/lint.sh                                   # 沒用到的程式碼、常見錯誤
 python -m unittest discover -s tests/py
 node --test "tests/js/*.test.mjs"                   # 含「沒人使用的 export」檢查
@@ -62,9 +64,10 @@ for m in auto macro full; do python tests/stress/fault_inject.py --mode $m; done
 
 1. 重跑步驟 2 的全部檢查
 2. 有改動才更新 `CHANGELOG.md`（修正版號 +1，例如 7.7.0 → 7.7.1），結構有變才改 `CLAUDE.md`、`README.md`
-3. commit、push 分支、用 `gh api repos/{owner}/{repo}/pulls` 開 PR（GraphQL 在雲端環境可能被擋）。
+3. commit、push 分支、用 `gh api repos/{owner}/{repo}/pulls` 開 PR（雲端環境的 `gh pr` 指令不能用，會回 403）。
    PR 說明：修了哪些 bug（使用者會看到什麼現象）、刪了什麼、測試結果、建議
-4. 確認 PR 的 CI 通過
+4. 等 PR 的 CI 通過（`gh run list --branch <分支>`、`gh run watch <id>`）；失敗就修到通過
+5. 雲端環境不能推 tag、不能刪除遠端分支：不用做，也不要想辦法繞過
 
 ### 6. 回報（繁體中文、白話、簡短）
 

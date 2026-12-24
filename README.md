@@ -485,8 +485,8 @@ python tests/stress/fault_inject.py  # 逐一弄壞資料來源，確認不會�
 
 ## 版本控制
 
-- 每個版本一個 tag：`v5.1.0`（舊版單檔）、`v6.0.0`（改版）。變更記錄見 [CHANGELOG.md](CHANGELOG.md)
-- **回到舊版**：`git checkout v5.1.0 -- index.html` 或在 GitHub 的 Releases / Tags 下載
+- 每個版本的變更記錄見 [CHANGELOG.md](CHANGELOG.md)；commit 訊息以版本號開頭（例如 `v7.7.0：…`）
+- **回到某個版本**：GitHub 的 [Commits](../../commits/main) 找到那個版本 → `git revert` 之後的 commit（或請 Claude 處理）
 - **建議流程**：開分支 → push 後 CI 自動跑測試（`.github/workflows/ci.yml`）→ 開 PR → 合併到 main → 自動部署
 - **改壞了**：`git revert <commit>` 後 push，網站會自動回復
 - Dependabot 每月檢查 GitHub Actions 版本並開 PR
