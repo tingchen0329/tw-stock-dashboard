@@ -7,8 +7,7 @@
 
 ## 教學影片（3 分 13 秒，中文旁白 + 字幕）
 
-https://github.com/user-attachments/assets/54ea3ff8-024a-4eb3-afd6-413471a2e49a
-
+https://github.com/user-attachments/assets/f1be2690-4b95-4eb4-b026-caad44a59e39
 
 | 點時間直接跳到那一段 | | |
 |---|---|---|
