@@ -231,8 +231,6 @@ body.us-mode #watchlist, body.us-mode .tw-notice, body:not(.us-mode) #us-watchli
 }
 .btn:hover { border-color: var(--ink-2); }
 .btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
-.btn.ai { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.btn.ai:hover { background: var(--accent-wash); }
 
 .quote { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 12px 0 4px; }
 .quote .price { font-size: 52px; font-weight: 650; line-height: 1; letter-spacing: -.01em; }
@@ -365,24 +363,6 @@ footer.foot { margin-top: 40px; font-size: 12px; color: var(--muted); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
-/* ── Gemini AI 分析 ─────────────────────────────────────────── */
-.ai-panel { margin-top: 16px; }
-.ai-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
-.ai-actions input {
-  height: 36px; padding: 0 10px; font: inherit; color: var(--ink); background: var(--surface-2);
-  border: 1px solid var(--axis); border-radius: 8px; min-width: 200px;
-}
-.ai-loading { color: var(--muted); }
-.ai-result { line-height: 1.7; font-size: 15px; }
-.ai-result h3, .ai-result h4, .ai-result h5, .ai-result h6 { margin: 18px 0 6px; font-size: 16px; }
-.ai-result p { margin: 6px 0; }
-.ai-result ul, .ai-result ol { margin: 6px 0; padding-left: 22px; }
-.ai-result code { font-size: 13px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
-.ai-result hr { border: 0; border-top: 1px solid var(--hair); margin: 14px 0; }
-.ai-table { overflow-x: auto; margin: 8px 0; }
-.ai-table table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
-.ai-table th, .ai-table td { border: 1px solid var(--hair); padding: 6px 10px; text-align: left; vertical-align: top; }
-.ai-table th { background: var(--surface-2); }
 a.btn { display: inline-flex; align-items: center; text-decoration: none; color: var(--ink); }
 
 /* K 線圖（assets/js/kline.js） */

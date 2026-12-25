@@ -11,7 +11,7 @@
  *       c. 使用者若在途中改查別檔，前一個請求以 AbortController 取消 → 不會出現「資料錯置」
  */
 
-import { loadBootstrap, loadStock, loadScreen, loadUsOverview, loadUsStock, loadUsScreen, loadAiConfig, loadMacroHist, loadHolders, loadSbl, loadNews, loadNewsAll, loadEvents, loadBacktest, loadKronos } from './data.js';
+import { loadBootstrap, loadStock, loadScreen, loadUsOverview, loadUsStock, loadUsScreen, loadMacroHist, loadHolders, loadSbl, loadNews, loadNewsAll, loadEvents, loadBacktest, loadKronos } from './data.js';
 import { buildIndex, search, resolveExact, highlightParts, marketLabel } from './search.js';
 import { summarize, marketRow, usMarketRow, peerStats, insiderStats, alertFor } from './analytics.js';
 import { checkStock, screenIndex } from './checks.js';
@@ -21,7 +21,6 @@ import { marketStatus, marketNotice, usMarketStatus, usMarketNotice } from './ma
 import { renderOverview } from './overview.js';
 import { renderScreen } from './screen.js';
 import { renderKronos } from './kronos.js';
-import { renderAiPanel, triggerAi } from './ai.js';
 import { toCSV, toXLSX, download } from './export.js';
 import * as F from './format.js';
 
@@ -37,7 +36,6 @@ const state = {
   usActive: '',
   usDay: null,        // 美股資料日期（美東）
   macroRange: '3M',
-  aiUrl: null,        // AI 報告代理網址（assets/ai.json）
 };
 
 /** 標題旁「台股｜美股」切換：依目前頁面標示 */
@@ -55,11 +53,6 @@ function markMarket(us) {
 }
 
 const isUs = () => document.body.classList.contains('us-mode');
-
-/** 個股頁最下方的 AI 報告區塊（每次重畫後補上；分析結果保留在 ai.js 的記憶體中） */
-function appendAi(code, dataDay, getPrompt) {
-  $('stock').append(renderAiPanel({ url: state.aiUrl, code, dataDay, getPrompt }));
-}
 
 /* ───────── 小工具 ───────── */
 
@@ -253,12 +246,10 @@ async function showStock(code) {
       fetchedAt: meta.fetchedAt,
       onRange: (r) => { state.range = r; draw(cur.tables, meta); },
       onPrompt: openPrompt,
-      onAi: () => (meta.done ? triggerAi(code) : toast('資料載入中，完成後再產生 AI 報告')),
       onCSV: () => exportFile('csv'),
       onXLSX: () => exportFile('xlsx'),
     });
     if (meta.done) {
-      appendAi(code, cur.summary.tech?.date ?? '', () => buildPrompt(cur.summary, boot.meta, boot.macro?.items));
       performance.mark(`stock:${code}:done`);
       performance.measure(`stock:${code}`, `stock:${code}:start`, `stock:${code}:done`);
     }
@@ -507,10 +498,8 @@ async function showUsStock(sym) {
       peersLoading: !state.peerData.us && !state.peerData.usFailed,
       onRange: (r) => { state.range = r; draw(); },
       onPrompt: openPrompt, onCSV: () => exportFile('csv'), onXLSX: () => exportFile('xlsx'),
-      onAi: () => triggerAi(`US:${sym}`),
     });
     $('stock').prepend(usTop(sym, mkt?.date));
-    appendAi(`US:${sym}`, mkt?.date ?? '', () => buildPrompt(cur.summary, state.boot.meta, state.boot.macro?.items));
   };
   draw();
   if (!state.peerData.us && !state.peerData.usFailed) {
@@ -663,9 +652,8 @@ async function boot() {
     $('freshness').setAttribute('aria-expanded', String(!p.hidden));
   });
 
-  const [b, aiUrl] = await Promise.all([loadBootstrap(), loadAiConfig()]);
+  const b = await loadBootstrap();
   state.boot = b;
-  state.aiUrl = aiUrl;
   if (!b.meta) {
     renderSetup($('stock'), location.protocol === 'file:');
     $('search').disabled = true;

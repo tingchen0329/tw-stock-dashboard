@@ -59,8 +59,6 @@ const OPT = { ttl: 10 * 60 * 1000, persist: true, timeout: 20000 };
 export const loadUsOverview = () => fetchJSON(v('us/overview.json', usVersion), OPT);
 export const loadUsScreen = () => fetchJSON(v('us/screen.json', usVersion), { ttl: 10 * 60 * 1000, persist: true, timeout: 20000 });
 export const loadUsStock = (sym, signal) => fetchJSON(v(`us/stock/${encodeURIComponent(sym)}.json`, usVersion), { ...OPT, signal });
-/** AI 報告代理網址（assets/ai.json，Deploy AI proxy 自動填入）；沒有就回傳 null */
-export const loadAiConfig = () => fetchJSON('./assets/ai.json', { ttl: DAY, timeout: 8000 }).then((c) => c?.url || null, () => null);
 
 /** 總經歷史（約一年日線，點總經卡片才下載）；版本跟著 macro.json */
 export const loadMacroHist = () => fetchJSON(v('macro_hist.json', macroVersion), { ttl: 10 * 60 * 1000, persist: true, timeout: 15000 });

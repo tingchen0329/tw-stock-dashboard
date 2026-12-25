@@ -1,9 +1,8 @@
-// 美股（usMarketRow、完整度、分析指令）與 Gemini 回覆的 Markdown 解析
+// 美股：usMarketRow、完整度、分析指令
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { usMarketRow, summarize, completeness } from '../../assets/js/analytics.js';
 import { buildPrompt } from '../../assets/js/prompt.js';
-import { parseMarkdown } from '../../assets/js/ai.js';
 
 const days = Array.from({ length: 300 }, (_, i) => new Date(Date.UTC(2025, 0, 1) + i * 86400000).toISOString().slice(0, 10));
 const detail = {
@@ -35,11 +34,4 @@ test('美股完整度不計台股專屬項目；分析指令用美股版', () =>
   assert.match(p, /^你是美股分析師，依下列數據分析 NVDA NVIDIA/);
   assert.match(p, /S&P 500/);
   assert.doesNotMatch(p, /undefined|NaN|籌碼|張/);
-});
-
-test('Markdown：標題、表格、清單、段落', () => {
-  const b = parseMarkdown('## 結論\n評級 **偏多**\n\n| 項目 | 價位 |\n|---|---:|\n| 買進 | 100 |\n| 停損 | 90 |\n\n1. 第一\n2. 第二\n- a\n- b\n---\n結尾');
-  assert.deepEqual(b.map((x) => x.type), ['h', 'p', 'table', 'ol', 'ul', 'hr', 'p']);
-  assert.deepEqual(b[2], { type: 'table', head: ['項目', '價位'], rows: [['買進', '100'], ['停損', '90']] });
-  assert.deepEqual(b[3].items, ['第一', '第二']);
 });

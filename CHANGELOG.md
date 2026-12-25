@@ -2,6 +2,15 @@
 
 格式：[語意化版本](https://semver.org/lang/zh-TW/)。commit 訊息以版本號開頭，可在 GitHub 的 Commits 找到對應版本。
 
+## v7.8.0 — 2026-12-25
+
+**移除網頁內的「產生 AI 報告」**
+
+- 移除個股頁的按鈕與 AI 報告區塊、Vercel 代理（`tw-stock-ai-proxy/`）、`Deploy AI proxy` workflow、`assets/ai.json`、`docs/AI.md`
+- 網頁的內容安全政策不再允許連到 `*.vercel.app`
+- 「產生分析指令」照常使用：複製後貼到 Claude、ChatGPT、Gemini
+- 教學影片剪掉介紹 AI 報告的兩句旁白（3 分 13 秒）
+
 ## v7.7.1 — 2026-12-25
 
 - README 首頁新增教學影片（3 分 20 秒，中文旁白與字幕）：總覽、大盤、搜尋、個股頁、分析指令、選股回測、美股、換清單、更新時間

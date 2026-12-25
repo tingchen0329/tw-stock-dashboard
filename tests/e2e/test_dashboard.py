@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import functools
 import http.server
-import json
 import os
 import shutil
 import subprocess
@@ -33,7 +32,6 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRET = "E2E-SECRET-TOKEN-xyz"
-AI_URL = "https://tw-stock-ai-proxy.vercel.app/api/ai"
 
 
 def build_site(tmp: Path) -> tuple[Path, Path]:
@@ -43,7 +41,6 @@ def build_site(tmp: Path) -> tuple[Path, Path]:
     site.mkdir()
     shutil.copy(ROOT / "index.html", site)
     shutil.copytree(ROOT / "assets", site / "assets")
-    (site / "assets" / "ai.json").write_text(json.dumps({"url": AI_URL}))     # 測試用 Worker（以攔截模擬）
     env = {**os.environ, "FINMIND_TOKEN": SECRET}
     subprocess.run([sys.executable, ROOT / "scripts/fetch_data.py", "--fixtures", fx, "--out", site / "data",
                     "--today", "2026-10-19", "--watchlist", ROOT / "tests/fixtures/watchlist.json",
@@ -615,57 +612,6 @@ class Dashboard(unittest.TestCase):
         self.page.locator(".stock-head h2").filter(has_text="NVDA").wait_for()
         self.assertIn("#us/NVDA", self.page.url)
         self.assertEqual(self.errors, [])
-
-    def test_gemini_panel_sends_prompt_with_access_code_and_renders_safely(self):
-        sent = []
-        def fake(route):
-            sent.append((route.request.headers.get("x-access-code"), json.loads(route.request.post_data)))
-            if route.request.headers.get("x-access-code") != "pw-ok":
-                route.fulfill(status=401, content_type="application/json", body=json.dumps({"error": "通關密碼錯誤，請重新輸入"}))
-                return
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({
-                "text": "## 結論\n**中性偏多**\n\n| 項目 | 價位 | 依據 |\n|---|---|---|\n| 破線停損價 | 900 | MA60 |\n\n<img src=x onerror=\"window.__xss=1\">",
-                "model": "gemini-test", "createdAt": "2026-11-02T01:00:00Z", "cached": False}))
-        self.page.route(AI_URL + "/**", fake)
-        self.page.route(AI_URL, fake)
-        self.open("#2330")
-        panel = self.page.locator(".ai-panel")
-        panel.wait_for()
-        panel.locator("input").fill("wrong")
-        panel.get_by_role("button", name="儲存並產生報告").click()
-        panel.locator(".banner").filter(has_text="通關密碼錯誤").wait_for()
-        panel.locator("input").fill("pw-ok")                                    # 錯誤後會重新要求輸入
-        panel.get_by_role("button", name="儲存並產生報告").click()
-        panel.locator(".ai-result table").wait_for()
-        self.assertIn("破線停損價", panel.inner_text())
-        self.assertEqual(panel.locator(".ai-result img").count(), 0)          # 回覆裡的 HTML 只當文字
-        self.assertIsNone(self.page.evaluate("window.__xss"))
-        code, body = sent[-1]
-        self.assertEqual(body["code"], "2330")
-        self.assertIn("2330 台積電", body["prompt"])
-        self.assertNotIn(SECRET, json.dumps(body))
-
-    def test_header_ai_button_generates_report_at_bottom(self):
-        calls = []
-        def fake(route):
-            calls.append(json.loads(route.request.post_data))
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({
-                "text": "## 結論\n中性", "model": "gemini-test", "createdAt": "2026-11-02T01:00:00Z", "cached": False}))
-        self.page.route(AI_URL, fake)
-        self.page.add_init_script("localStorage.setItem('ai:access-code', 'pw-ok')")
-        self.open("#2330")
-        self.page.locator(".ai-panel").wait_for()
-        # 按鈕在「產生分析指令」左邊
-        labels = self.page.locator(".stock-head .actions > *").all_inner_texts()
-        self.assertEqual(labels.index("產生 AI 報告") + 1, labels.index("產生分析指令"))
-        self.page.locator(".stock-head").get_by_role("button", name="產生 AI 報告").click()
-        self.page.locator(".ai-result").filter(has_text="中性").wait_for()
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["code"], "2330")
-        # 已有報告：再按只捲到報告，不重複呼叫
-        self.page.locator(".stock-head").get_by_role("button", name="產生 AI 報告").click()
-        self.page.wait_for_load_state("networkidle")
-        self.assertEqual(len(calls), 1)
 
     def test_market_closed_banner_uses_holiday_schedule(self):
         # 週六上午：下次開盤要跳過 10/26（fixture 的證交所休市表）→ 10/27

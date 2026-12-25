@@ -20,13 +20,12 @@ KRONOS_DIR=/path/to/Kronos python -m unittest tests.py.test_kronos_eval   # Kron
 ## 架構
 - `scripts/fetch_data.py`：伺服器端抓資料（只用標準函式庫）。FinMind token 只從環境變數讀、只放 HTTP header。
 - `assets/datasets.json`：FinMind 資料集規格，Python 與網頁共用 —— 改欄位要兩邊一起生效，只改這一個檔。
-- `assets/js/`：`analytics.js`（純計算）、`market.js`（開休市，純計算）、`events.js`（重大訊息、事件時間表，純計算）、`search.js`、`charts.js`（SVG）、`render.js`（DOM）、`overview.js`（總覽表）、`screen.js`（選股）、`ai.js`（AI 報告區塊）、`prompt.js`（分析指令）、`main.js`（狀態與事件）。
+- `assets/js/`：`analytics.js`（純計算）、`market.js`（開休市，純計算）、`events.js`（重大訊息、事件時間表，純計算）、`search.js`、`charts.js`（SVG）、`render.js`（DOM）、`overview.js`（總覽表）、`screen.js`（選股）、`prompt.js`（分析指令）、`main.js`（狀態與事件）。
 - `fetch_data.py --mode full|auto|macro --base-url`：先取回網站上的上一份資料（`restore_previous()`：每檔重試 `RESTORE_WAITS`、404 略過、失敗改用 `--fallback-dir`（Actions 快取 `.data-cache`））。full（16:30、19:30）個股全部重抓；auto（盤中、push）個股只抓缺的；macro（夜間）只更新總經。兩個來源都取不到 → 不部署（`gh_output(skip=true)`）；只有 `--allow-fresh`（手動 full）、網站沒部署過或超過 1 天沒更新才從頭抓 —— 從頭抓會清掉累積的歷史。
 - `--mode smart`（排程用）：`decide_mode()` 依現在時間與 meta.fullAt 選 full / auto / macro；主要由 cron-job.org 呼叫 workflow_dispatch（docs/SCHEDULER.md），GitHub schedule 只留 2 個備援。deploy.yml 第一步 `--plan`（系統 python3、只抓 meta.json）由 `plan_mode()` 決定，10 分鐘內剛更新過或週末已更新過 → `skip`（週六、週日 09:00 後各再跑一次，收前一天的重大訊息），後面步驟與部署全部略過。
 - `screen.json`：全市場選股資料（證交所 t187ap05_L / t187ap06_L_*、櫃買 mopsfin_t187ap05_O / mopsfin_t187ap06_O_*），條件在 `assets/js/screen.js`。不花 FinMind 額度。
 - 美股：`scripts/us_data.py`（Yahoo 3 年日線 + SEC companyfacts，轉成與 FinMind 相同的表格格式）→ `us/stock/<代號>.json`；`config/us_watchlist.csv`。網頁路由 `#us`、`#us/NVDA`、`#us-screen`（版面與台股相同：`#banners` 放開休市提示、搜尋框在美股模式改搜 `state.usIndex`、`#us-watchlist` 取代 `#watchlist`），`analytics.usMarketRow()` 算本益比 / 股價淨值比；`per_table()` 產生每日 PER（只用公布 45 天以上的 EPS）。
 - 美股選股：`scripts/us_screen.py`（S&P 500 清單 + SEC frames API + Yahoo）→ `us/screen.json`，只在 full 或檔案不存在時重建；條件在 `screen.js` 的 `US_PRESETS`。美股開休市在 `market.js` 的 `usMarketStatus()`（NYSE_HOLIDAYS 每年要補）。
-- AI 報告：`tw-stock-ai-proxy/api/ai.js`（Vercel Function，固定 iad1；供應商順序由 `AI_ORDER` 決定（預設 gemini,claude），`CLAUDE_MODEL` 換模型；保管 GEMINI_API_KEY / ANTHROPIC_API_KEY / AI_ACCESS_CODE，由 `.github/workflows/ai-proxy.yml` 部署並自動寫 `assets/ai.json`）。不用 Cloudflare：免費方案從台灣走香港機房，Gemini / Claude 都不開放香港。AI 金鑰絕不可出現在網頁。
 - 相對大盤與風險：`macro.json` 的 `bench`（Yahoo ^TWII / ^GSPC 2 年日線）→ `analytics.riskStats()`（Beta、波動度、最大回撤、相對報酬）。美股現金流量表是年初至今累計，`us_data.quarterly_from_ytd()` 拆成單季算自由現金流。
 - 總經：`macro.json`（精簡，每次載入）+ `macro_hist.json`（約一年日線，點總經卡片才讀，`write_macro()` 寫）。Yahoo 漲跌用交易所當地日期判斷昨收（美股收盤在台北隔天凌晨）。
 - 全市場行情：`fetch_data.fetch_market()`，6 個來源各自失敗、各自沿用上一份（`asOf` 分開記：`twse`、`twsePe`、`inst`、`tpex`、`tpexPe`、`tpexInst`）。上市股價 / 本益比先抓證交所網站（`STOCK_DAY_ALL` 回傳 CSV、`BWIBBU_d`），OpenAPI 晚一個交易日、只當備援。
