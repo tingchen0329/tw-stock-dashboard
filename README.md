@@ -7,7 +7,8 @@
 
 ## 教學影片（3 分 20 秒，中文旁白 + 字幕）
 
-[![按一下播放教學影片](docs/media/tutorial-cover.webp)](https://tingchen0329.github.io/tw-stock-dashboard/assets/media/tutorial.mp4)
+https://github.com/user-attachments/assets/54ea3ff8-024a-4eb3-afd6-413471a2e49a
+
 
 | 點時間直接跳到那一段 | | |
 |---|---|---|
