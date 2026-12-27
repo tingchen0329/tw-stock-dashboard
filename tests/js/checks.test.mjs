@@ -107,6 +107,21 @@ test('資料驗證：收盤價、營收、EPS 交叉比對與異常值', () => {
   assert.equal(noDiv.find((x) => x.key === 'jump').level, 'info');
 });
 
+test('除權息日碰上颱風休市：順延到下一個交易日，不算異常跳動', () => {
+  // 2026-07-10（五）巴威颱風休市，聯詠原訂當天除息 → 7/13（一）才除息，但股利資料仍記原訂日期
+  const row = (d, c) => [d, c, c, c, c, 1];
+  const price = { cols: ['date', 'open', 'max', 'min', 'close', 'Trading_Volume'],
+    rows: [row('2026-07-08', 100), row('2026-07-09', 100), row('2026-07-13', 86), row('2026-07-14', 86), row('2026-07-15', 70)] };
+  const jump = (dates) => checkStock({ info: { code: '3034', market: 'twse' },
+    tables: { price, divResult: { cols: ['date'], rows: dates.map((d) => [d]) } } }).find((x) => x.key === 'jump');
+  const r = jump(['2026-07-10']);
+  assert.doesNotMatch(r.msg, /2026-07-13/);
+  assert.match(r.msg, /2026-07-15/);                                  // 只放過順延的那一天，之後的異常照樣警告
+  assert.equal(r.level, 'warn');
+  assert.equal(jump(['2026-07-10', '2026-07-15']).level, 'ok');
+  assert.match(jump(['2026-07-09', '2026-07-15']).msg, /2026-07-13/); // 除權息日有開盤 → 不順延
+});
+
 test('減資 / 面額變更：因子 = 參考價 ÷ 停止前收盤；恢復買賣日的跳動不算異常', () => {
   const dates = Array.from({ length: 30 }, (_, i) => day(i));
   const close = dates.map((_, i) => (i < 20 ? 400 : 100));            // 面額 10 元 → 2.5 元（1 拆 4）

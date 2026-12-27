@@ -608,13 +608,15 @@ def fetch_market(tx, report: SourceReport, out: Path, today: dt.date) -> dict:
     data, as_of = {}, {}
     for name, (market, cols, key, _) in jobs.items():
         rows, date = got[name]
-        if not rows:
-            date = prev_as.get(key) or (prev_as.get(market) if cols is not QUOTE_COLS else None)
-            rows = old(market, cols) if date else {}
-            if rows:
-                report.items[name]["note"] = f"{report.items[name].get('note', '')}；沿用 {date} 的資料"
+        # 沒抓到，或只拿到比上一份更舊的備援（例如證交所網站失敗、OpenAPI 晚一天）→ 沿用上一份，股價不可倒退
+        prev_date = prev_as.get(key) or (prev_as.get(market) if cols is not QUOTE_COLS else None)
+        if prev_date and (not rows or (date and date < (prev_as.get(key) or ""))):
+            kept = old(market, cols)
+            if kept:
                 if cols is QUOTE_COLS:                          # 名稱給搜尋清單用（FinMind 清單沒有的新股票）
-                    rows = {c: {**r, "name": prev_list[c][1]} for c, r in rows.items()}
+                    kept = {c: {**r, "name": prev_list[c][1]} for c, r in kept.items()}
+                rows, date = kept, prev_date
+                report.items[name]["note"] = f"{report.items[name].get('note', '')}；沿用 {date} 的資料".lstrip("；")
         data[name], as_of[key] = rows, date if rows else None
     rows = (build_market(data["twse_quotes"], data["twse_valuation"], data["twse_inst"])
             | build_market(data["tpex_quotes"], data["tpex_valuation"], data["tpex_inst"]))
@@ -1264,18 +1266,19 @@ def unexplained_jumps(out: Path, codes: list[str], known: dict[str, list]) -> li
             t = json.loads((out / "stock" / f"{c}.json").read_text("utf-8")).get("tables") or {}
         except (OSError, ValueError):
             continue
-        skip = {e[0] for e in known.get(c, [])}
+        events = {e[0] for e in known.get(c, [])}
         dr = t.get("divResult") or {}
         if "date" in (dr.get("cols") or []):
             i = dr["cols"].index("date")
-            skip |= {r[i] for r in dr.get("rows") or []}
+            events |= {r[i] for r in dr.get("rows") or []}
         pt = t.get("price") or {}
         cols = pt.get("cols") or []
         if "date" not in cols or "close" not in cols:
             continue
         di, ci = cols.index("date"), cols.index("close")
         pts = [(r[di], to_num(r[ci])) for r in pt.get("rows") or [] if to_num(r[ci])]
-        if any(p and abs(c2 / p - 1) > 0.105 and d not in skip for (_, p), (d, c2) in zip(pts, pts[1:])):
+        # 除權息日碰上颱風休市會順延，資料仍記原訂日期 → 上一個交易日之後、到當天為止有事件就不算（與 checks.js 相同）
+        if any(p and abs(c2 / p - 1) > 0.105 and not any(d0 < e <= d for e in events) for (d0, p), (d, c2) in zip(pts, pts[1:])):
             found.append(c)
     return found
 

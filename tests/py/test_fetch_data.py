@@ -952,6 +952,17 @@ class TotalReturnBench(unittest.TestCase):
 class CorpActionsFallback(unittest.TestCase):
     """減資資料集全市場查詢被拒（HTTP 400）→ 只查日線有異常跳動的追蹤清單個股"""
 
+    def test_ex_date_on_typhoon_holiday_is_not_suspect(self):
+        # 原訂除權息日颱風休市（聯詠 2026-07-10）→ 下一個交易日才除權息，資料仍記原訂日期：不必去查減資
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "stock").mkdir()
+            price = {"cols": ["date", "close"], "rows": [["2026-07-08", 100], ["2026-07-09", 100], ["2026-07-13", 86], ["2026-07-14", 86]]}
+            for code, ex in (("3034", "2026-07-10"), ("9999", "2026-07-09"), ("9998", "2026-07-14")):
+                (out / "stock" / f"{code}.json").write_text(json.dumps({"tables": {
+                    "price": price, "divResult": {"cols": ["date"], "rows": [[ex]]}}}))
+            self.assertEqual(fd.unexplained_jumps(out, ["3034", "9999", "9998"], {}), ["9999", "9998"])
+
     def test_suspects_only(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
@@ -1284,6 +1295,19 @@ class MarketCarryOver(unittest.TestCase):
             self.assertEqual((m2["asOf"]["twse"], m2["asOf"]["twsePe"]), ("2026-10-16", "2026-10-16"))
             self.assertEqual(m2["rows"]["2330"], m["rows"]["2330"])
             self.assertTrue(r.items["twse_quotes"]["ok"])
+
+    def test_older_backup_does_not_replace_newer_data(self):
+        """已有當天收盤，這次只拿得到晚一天的備援 → 沿用當天的，不可以倒退成前一個交易日"""
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            old = self.seed(out)
+            close = old["cols"].index("close")
+            old["rows"]["2330"][close] = 1234.5                                  # 與備援的數字不同，才看得出用了哪一份
+            fd.write_json(out / "market.json", old)
+            _, m, r = self.market(out, "rwd/zh/afterTrading")
+            self.assertEqual((m["asOf"]["twse"], m["asOf"]["twsePe"]), ("2026-10-19", "2026-10-19"))
+            self.assertEqual(m["rows"]["2330"][close], 1234.5)
+            self.assertIn("沿用 2026-10-19 的資料", r.items["twse_quotes"]["note"])
 
     def test_tpex_failure_keeps_previous_rows_and_date(self):
         with tempfile.TemporaryDirectory() as d:
