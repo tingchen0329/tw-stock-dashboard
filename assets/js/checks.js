@@ -14,7 +14,7 @@
  *   warn 數字對不上或明顯錯誤（需要人工確認）
  *   info 無法比對（來源還沒更新、缺資料）或值得注意但不一定是錯
  */
-import { priceSeries, revenueStats, fundamentals } from './analytics.js';
+import { priceSeries, revenueStats, fundamentals, adjustEvents } from './analytics.js';
 import { isNum } from './format.js';
 
 const pctDiff = (a, b) => (isNum(a) && isNum(b) && b !== 0 ? Math.abs(a / b - 1) * 100 : null);
@@ -101,7 +101,7 @@ export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables =
   if (!us && !etf && screen && isNum(screen.eps) && /^\d{4}Q[1-4]$/.test(screen.epsPeriod || '')) {
     const y = screen.epsPeriod.slice(0, 4);
     const q = +screen.epsPeriod.slice(5);
-    const qs = (fundamentals(tables.income, tables.balance)?.quarters || []).filter((x) => x.date.startsWith(y) && isNum(x.eps));
+    const qs = (fundamentals(tables.income, tables.balance, adjustEvents(ps, { divResult: tables.divResult, actions }))?.quarters || []).filter((x) => x.date.startsWith(y) && isNum(x.eps));
     const need = Array.from({ length: q }, (_, k) => `${y}-${['03-31', '06-30', '09-30', '12-31'][k]}`);
     const have = need.filter((d) => qs.some((x) => x.date === d));
     if (have.length < need.length) {

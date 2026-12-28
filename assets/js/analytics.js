@@ -96,7 +96,8 @@ export function adjustEvents(ps, { divResult = null, dividends = null, actions =
     if (!(r.date && isNum(a) && isNum(b) && b > 0 && a > 0 && a < b)) continue;
     // 同一天已有減資 / 面額變更事件、因子幾乎相同 → 是同一件事，不重複調整
     if (actionAt.has(r.date) && Math.abs(actionAt.get(r.date) - a / b) < 0.02) continue;
-    ev.push({ date: r.date, factor: a / b, note: `除${r.stock_or_cache_dividend || '權息'} ${fmt2(toNum(r.stock_and_cache_dividend))}` });
+    ev.push({ date: r.date, factor: a / b, note: `除${r.stock_or_cache_dividend || '權息'} ${fmt2(toNum(r.stock_and_cache_dividend))}`,
+      ...(String(r.stock_or_cache_dividend || '').includes('權') ? { kind: 'stock' } : {}) });
   }
   for (const [d, amt] of dividends || []) {
     const i = ps.dates.findIndex((x) => x >= d);
@@ -473,6 +474,7 @@ const ACCOUNTS = {
   revenue: { types: ['Revenue'], origin: ['營業收入'] },
   gross: { types: ['GrossProfit'], origin: ['營業毛利'] },
   op: { types: ['OperatingIncome'], origin: ['營業利益'] },
+  niOwner: { types: ['EquityAttributableToOwnersOfParent'], origin: [] },     // 損益表：歸屬母公司業主的淨利（EPS 的分子）
   ni: { types: ['IncomeAfterTaxes', 'IncomeAfterTax', 'NetIncome'], origin: ['本期淨利', '本期稅後淨利'] },
   assets: { types: ['TotalAssets'], origin: ['資產總計', '資產總額'] },
   liab: { types: ['Liabilities'], origin: ['負債總計', '負債總額'] },
@@ -583,10 +585,11 @@ export function dividendStats(dividendTable, resultTable, ps, quarters = []) {
   }
   const epsYear = new Map();
   for (const q of quarters) {
-    if (!isNum(q.eps)) continue;
+    const eps = q.epsRaw ?? q.eps;            // 配發率用當時的 EPS（股利也是以當時股數發放）
+    if (!isNum(eps)) continue;
     const y = +q.date.slice(0, 4);
     const e = epsYear.get(y) || { sum: 0, n: 0 };
-    e.sum += q.eps; e.n += 1; epsYear.set(y, e);
+    e.sum += eps; e.n += 1; epsYear.set(y, e);
   }
   const policy = [...years.values()].sort((a, b) => a.year - b.year).map((r) => {
     const e = epsYear.get(r.year);
@@ -687,8 +690,42 @@ function median(xs) {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
 
-export function fundamentals(incomeTable, balanceTable) {
-  const inc = byQuarter(incomeTable, ['eps', 'revenue', 'gross', 'op', 'ni', 'ocf', 'capex']);
+/**
+ * 大量配股 / 分割 / 減資後，把之前各季 EPS 換算成目前的股數（直接改 inc 的 eps，原值留在 epsRaw）
+ * 財報資料是「當時申報」的 EPS，沒有回溯調整：緯穎 2026-09 配股後股數變 3 倍，直接相加近四季會高估一倍以上。
+ * 三個條件都成立才換算，避免把股數推算的誤差（金融股特別股息、小額增資）當成配股：
+ *   1. 兩季之間有除權 / 分割 / 減資事件（財報在事件後才公布時，前一季就已經用新股數 → 往後多看 75 天）
+ *   2. 推算股數（歸屬母公司淨利 ÷ EPS）變動超過 4%
+ *   3. 變動倍數與除權息參考價換算的倍數相差不到 15%
+ * @param events  adjustEvents() 的結果
+ * @returns {{date:string, ratio:number}[]} 有換算的事件（ratio = 股數變成幾倍）
+ */
+function restateEps(inc, events) {
+  const share = events.filter((e) => e.kind === 'stock' || e.kind === 'action');
+  for (const q of inc) q.epsRaw = q.eps;
+  if (!share.length) return [];
+  // EPS 只有兩位小數，太接近 0 時推算的股數誤差很大 → 不用
+  const pts = inc.map((q, i) => ({ i, date: q.date, n: Math.abs(q.eps) >= 0.1 ? (q.niOwner ?? q.ni) / q.eps : NaN })).filter((p) => p.n > 0);
+  const used = new Set();
+  const steps = [];
+  for (let k = 1; k < pts.length; k++) {
+    const until = new Date(Date.parse(pts[k].date) + 75 * 864e5).toISOString().slice(0, 10);
+    const evs = share.filter((e) => !used.has(e) && e.date > pts[k - 1].date && e.date <= until);
+    if (!evs.length) continue;
+    const ratio = pts[k].n / pts[k - 1].n;
+    const expected = evs.reduce((a, e) => a / e.factor, 1);
+    if (Math.abs(ratio - 1) <= 0.04 || Math.abs(ratio / expected - 1) >= 0.15) continue;
+    evs.forEach((e) => used.add(e));
+    steps.push({ at: pts[k].i, date: evs[evs.length - 1].date, ratio });
+  }
+  for (const s of steps) for (let i = 0; i < s.at; i++) if (isNum(inc[i].eps)) inc[i].eps /= s.ratio;
+  return steps.map(({ date, ratio }) => ({ date, ratio }));
+}
+
+/** @param events  adjustEvents() 的結果；有給才換算配股 / 分割前的 EPS（回測不給：當時看到的就是未調整的數字） */
+export function fundamentals(incomeTable, balanceTable, events = []) {
+  const inc = byQuarter(incomeTable, ['eps', 'revenue', 'gross', 'op', 'ni', 'niOwner', 'ocf', 'capex']);
+  const epsSteps = restateEps(inc, events);
   const bal = byQuarter(balanceTable, ['assets', 'liab', 'equity', 'ca', 'cl']);
   if (!inc.length && !bal.length) return null;
 
@@ -711,7 +748,7 @@ export function fundamentals(incomeTable, balanceTable) {
     quarters: inc.map((q) => {
       const ly = inc.find((x) => x.date === String(+q.date.slice(0, 4) - 1) + q.date.slice(4));
       return {
-        date: q.date, eps: q.eps ?? null, revenue: q.revenue ?? null, ...margins(q),
+        date: q.date, eps: q.eps ?? null, epsRaw: q.epsRaw ?? null, revenue: q.revenue ?? null, ...margins(q),
         revYoY: ly && isNum(q.revenue) && isNum(ly.revenue) && ly.revenue ? ((q.revenue - ly.revenue) / Math.abs(ly.revenue)) * 100 : null,
         fcf: isNum(q.ocf) && isNum(q.capex) ? q.ocf - q.capex : null,
       };
@@ -720,7 +757,7 @@ export function fundamentals(incomeTable, balanceTable) {
     fcf4: (() => { const xs = inc.filter((q) => isNum(q.ocf) && isNum(q.capex)).slice(-4); return xs.length === 4 ? sumOrNull(xs.map((q) => q.ocf - q.capex)) : null; })(),
     ni4,
     latestQuarter: lastQ?.date ?? null,
-    eps4, epsPrev4,
+    eps4, epsPrev4, epsSteps,
     eps4YoY: isNum(eps4) && isNum(epsPrev4) && epsPrev4 !== 0 ? ((eps4 - epsPrev4) / Math.abs(epsPrev4)) * 100 : null,
     margins: margins(lastQ),
     marginsLastYear: margins(sameQLastYear),
@@ -888,7 +925,7 @@ export function summarize({ info, mkt, quote, tables = {}, asOf = {}, bench = nu
   };
 
   const inst = instStats(tables.inst);
-  const fund = fundamentals(withCashflow(tables.income, tables.cashflow), tables.balance);
+  const fund = fundamentals(withCashflow(tables.income, tables.cashflow), tables.balance, us ? [] : events);
   // 上市股的法人資料來自證交所 T86（有自己的日期）；上櫃股來自櫃買中心（與行情同日）
   const today = mkt && isNum(mkt.foreign)
     ? info.market === 'tpex'

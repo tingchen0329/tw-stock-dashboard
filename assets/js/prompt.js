@@ -217,6 +217,7 @@ export function buildPrompt(s, meta, macro = []) {
   L.push(f
     ? `【獲利】${join([
       `近四季 EPS ${F.num(f.eps4)}（年增 ${pct(f.eps4YoY)}，至 ${quarter(f.latestQuarter)}）`,
+      f.epsSteps?.length && `${f.epsSteps[f.epsSteps.length - 1].date} 配股 / 分割 / 減資，之前各季 EPS 已換算成目前股數`,
       `單季 EPS ${quarter(f.quarters.slice(-8)[0]?.date)} 起：${f.quarters.slice(-8).map((q) => F.num(q.eps)).join(', ') || 'N/A'}`,
     ])}\n　${join([
       `毛利/營益/淨利率 ${F.pct(f.margins?.gross, 1)} / ${F.pct(f.margins?.op, 1)} / ${F.pct(f.margins?.net, 1)}（去年同期 ${F.pct(f.marginsLastYear?.gross, 1)} / ${F.pct(f.marginsLastYear?.op, 1)} / ${F.pct(f.marginsLastYear?.net, 1)}）`,

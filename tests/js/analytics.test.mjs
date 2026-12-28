@@ -104,6 +104,36 @@ test('財報：近四季 EPS、ROE、負債比', () => {
   near(f.currentRatio, 200);
 });
 
+test('EPS：大量配股後，之前各季換算成目前股數；沒有事件或倍數不符就不動', () => {
+  const cols = ['date', 'type', 'value', 'origin_name'];
+  const qs = ['2024-12-31', '2025-03-31', '2025-06-30', '2025-09-30', '2025-12-31', '2026-03-31', '2026-06-30', '2026-09-30'];
+  // 緯穎 2026-09-02 除權（7800 → 2614.99，約 3 倍）；淨利單位：百萬
+  const make = (ni, eps) => table(cols, qs.flatMap((d, i) => [[d, 'EPS', eps[i], 'x'], [d, 'IncomeAfterTaxes', ni[i], 'x'], [d, 'EquityAttributableToOwnersOfParent', ni[i], 'x']]));
+  const ni = [7100, 9790, 12120, 15411, 13792, 14114, 14969, 23364];
+  const inc = make(ni, [38.19, 52.7, 65.23, 82.92, 74.21, 75.95, 80.43, 41.46]);
+  const ps = { dates: ['2026-09-01', '2026-09-02'], close: [7800, 2600] };
+  const ev = A.adjustEvents(ps, { divResult: table(['date', 'before_price', 'after_price', 'stock_or_cache_dividend'], [['2026-06-22', 5130, 4985.6, '息'], ['2026-09-02', 7800, 2614.99, '權']]) });
+  const f = A.fundamentals(inc, null, ev);
+  near(f.eps4, 117.5, 0.5);
+  near(f.eps4YoY, 49.2, 0.5);                                         // 淨利年增 49%；直接相加會變成 +13.8%
+  assert.equal(f.epsSteps.length, 1);
+  assert.equal(f.epsSteps[0].date, '2026-09-02');
+  assert.equal(f.quarters[6].epsRaw, 80.43);
+  // 沒給事件（回測、只有除息）→ 原值
+  near(A.fundamentals(inc, null).eps4, 272.05);
+  near(A.fundamentals(inc, null, ev.filter((e) => e.kind !== 'stock')).eps4, 272.05);
+  // 推算股數因特別股息等原因跳動，和除權倍數差很多 → 不換算
+  const small = A.adjustEvents(ps, { divResult: table(['date', 'before_price', 'after_price', 'stock_or_cache_dividend'], [['2026-09-02', 100, 95, '權息']]) });
+  near(A.fundamentals(inc, null, small).eps4, 272.05);
+  // 事件在季底之後、財報公布之前：那一季已用新股數申報，只換算更早的季度
+  const late = A.adjustEvents(ps, { actions: [['2025-08-25', 100, 400, '變更面額']] });
+  const split = A.fundamentals(make(Array(8).fill(400), [4, 4, 1, 1, 1, 1, 1, 1]), null, late);
+  assert.deepEqual(split.quarters.map((q) => q.eps), Array(8).fill(1));
+  // 減資：股數變少，之前的 EPS 放大
+  const cut = A.adjustEvents(ps, { actions: [['2025-08-25', 200, 100, '減資']] });
+  assert.deepEqual(A.fundamentals(make(Array(8).fill(400), [1, 1, 1, 2, 2, 2, 2, 2]), null, cut).quarters.map((q) => q.eps), Array(8).fill(2));
+});
+
 test('財報：type 改名時用中文科目名稱備援', () => {
   const cols = ['date', 'type', 'value', 'origin_name'];
   const f = A.fundamentals(table(cols, [['2026-06-30', 'BasicEPS_new', 3.2, '基本每股盈餘（元）']]), null);
