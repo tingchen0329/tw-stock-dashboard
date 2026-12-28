@@ -1588,6 +1588,53 @@ class RunHealth(unittest.TestCase):
             again = fd.fetch_derivs(Tx(), fd.SourceReport(), out, use_finmind=False)
             self.assertIn("fut_oi", [i["key"] for i in again])
 
+    def test_derivs_use_finmind_when_taifex_is_a_day_late(self):
+        """期交所 OpenAPI 有回應、但還沒有當天資料（2026-12-28 晚上仍是 12/24）→ 當天用 FinMind；補上後以期交所為準"""
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "market.json").write_text(json.dumps({"asOf": {"twse": "2026-12-28"}}))
+            days = [f"2026-{m:02d}-{x:02d}" for m in (8, 9, 10) for x in range(1, 28)] + ["2026-12-24"]
+            hist = {"fut_oi": {"dates": days, "close": [-98603.0] * len(days)}, "pcr": {"dates": ["2026-12-24"], "close": [59.95]}}
+            (out / "macro_hist.json").write_text(json.dumps({"items": hist}))
+            calls, official = [], ["20261224"]
+
+            class Tx:
+                finmind_requests = 0
+
+                def get_json(self, url, params=None, kind="public"):
+                    calls.append((params or {}).get("dataset"))
+                    if url == fd.TAIFEX_PCR:
+                        return [{"Date": official[0], "PutCallOIRatio%": "59.95", "PutCallVolumeRatio%": "125.24"}]
+                    if "taifex" in url:
+                        return [{"Date": official[0], "ContractCode": "臺股期貨", "Item": "外資及陸資", "OpenInterest(Net)": "-99484"}]
+                    if params["dataset"] == "TaiwanFuturesInstitutionalInvestors":
+                        return {"status": 200, "data": [{"date": "2026-12-28", "institutional_investors": "外資",
+                                                         "long_open_interest_balance_volume": 1000, "short_open_interest_balance_volume": 91000}]}
+                    return {"status": 200, "data": [
+                        {"date": "2026-12-28", "contract_date": "202701", "call_put": cp, "volume": 1, "open_interest": oi, "trading_session": "position"}
+                        for cp, oi in (("call", 200), ("put", 100))]}
+
+            def run(**k):
+                calls.clear()
+                r = fd.SourceReport()
+                items = {i["key"]: i for i in fd.fetch_derivs(Tx(), r, out, **k)}
+                return r, items
+            # 額度用完：照實顯示 12/24
+            self.assertEqual([run(use_finmind=False)[1][k]["day"] for k in fd.DERIV_KEYS], ["2026-12-24"] * 2)
+            r, items = run()
+            self.assertEqual([(items[k]["day"], items[k]["value"]) for k in fd.DERIV_KEYS], [("2026-12-28", -90000), ("2026-12-28", 50.0)])
+            self.assertEqual(items["pcr"]["source"], "FinMind（期交所）")
+            self.assertIn("只到 2026-12-24", r.items["taifex_pcr"]["note"])
+            # 已經有當天資料：不重抓，來源仍照實標示
+            (out / "macro_hist.json").write_text(json.dumps({"items": {k: items[k]["hist"] for k in fd.DERIV_KEYS}}))
+            _, items = run()
+            self.assertEqual([c for c in calls if c], [])
+            self.assertEqual([items[k]["source"] for k in fd.DERIV_KEYS], ["FinMind（期交所）"] * 2)
+            # 期交所補上當天 → 換成官方數字
+            official[0] = "20261228"
+            _, items = run()
+            self.assertEqual([(items[k]["value"], items[k]["source"]) for k in fd.DERIV_KEYS], [(-99484, "期交所"), (59.95, "期交所")])
+
     def test_taifex_asks_for_json_only(self):
         """期交所 OpenAPI 依 Accept 決定格式：預設的 Accept 會拿到 CSV"""
         tx = fd.HttpTransport(None)

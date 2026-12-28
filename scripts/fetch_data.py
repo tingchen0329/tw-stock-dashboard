@@ -1999,11 +1999,13 @@ def pcr_from_finmind(tx, day: str) -> tuple[float, float] | None:
 
 def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) -> list[dict]:
     """
-    期交所 OpenAPI 優先（Accept 只給 JSON，否則會拿到 CSV）；失敗時改用 FinMind。
+    期交所 OpenAPI 優先（Accept 只給 JSON，否則會拿到 CSV）；失敗，或還沒有最近一個交易日的資料時改用 FinMind
+    （OpenAPI 當天晚上仍是前一個交易日，FinMind 當天傍晚就有）。之後 OpenAPI 補上時以期交所為準。
     外資台指期歷史不足時一次用 FinMind 補約一年。
     """
     old = ((_read_json(out / "macro_hist.json") or {}).get("items") or {})
     items = []
+    day = ((_read_json(out / "market.json") or {}).get("asOf") or {}).get("twse") or ""       # 最近一個交易日（證交所收盤日）
 
     def card(key: str, label: str, hist: dict, extra: dict, unit: str, source: str) -> dict | None:
         d, c = hist["dates"], hist["close"]
@@ -2027,7 +2029,8 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
         pts[res[0]] = res[1]
     oh = old.get("fut_oi") or {}
     short = len(oh.get("dates") or []) < 60
-    if use_finmind and (not res or short):
+    late = bool(res) and res[0] < day and day not in (oh.get("dates") or [])
+    if use_finmind and (not res or short or late):
         last = (oh.get("dates") or [None])[-1]
         since = (now_tpe().date() - dt.timedelta(days=FUT_BACKFILL_DAYS)).isoformat() if short or not last else last
         try:
@@ -2042,6 +2045,9 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
         if fm and not res:
             src = "FinMind（期交所）"
             fallback_ok("taifex_fut_inst", f"改用 FinMind，補 {len(fm)} 天", len(fm))
+        elif late and day in fm:
+            src = "FinMind（期交所）"
+            report.items["taifex_fut_inst"]["note"] = f"期交所 OpenAPI 只到 {res[0]}，{day} 用 FinMind"
         elif fm:
             report.items["taifex_fut_inst"]["note"] = f"另用 FinMind 補歷史 {len(fm)} 天"
     if pts:
@@ -2054,7 +2060,7 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
             "trust": lv.get("trust", hist["trust"][-1] if hist.get("trust") else None),
             "dealer": lv.get("dealer", hist["dealer"][-1] if hist.get("dealer") else None),
             "note": "外資及陸資在臺股期貨（大台）的多單減空單未平倉口數；負數 = 淨空單。只計大台，不含小台、微台",
-        }, "口", src)
+        }, "口", src if not res or res[0] >= lastd else "FinMind（期交所）")
         if item:
             items.append(item)
 
@@ -2067,14 +2073,11 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
         return rows
     res = report.run("taifex_pcr", pcr)
     ph = old.get("pcr") or {}
-    if res:
-        pts_p = {_ymd(r["Date"]): to_num(r.get("PutCallOIRatio%")) for r in res}
-        vol = {_ymd(r["Date"]): to_num(r.get("PutCallVolumeRatio%")) for r in res}
-        src_p = "期交所"
-    else:
-        pts_p, vol, src_p = {}, {}, "FinMind（期交所）"
-        # 只算最近一個交易日（證交所收盤日），已經有就不重抓（單日 1.4 MB）
-        day = ((_read_json(out / "market.json") or {}).get("asOf") or {}).get("twse")
+    pts_p = {_ymd(r["Date"]): to_num(r.get("PutCallOIRatio%")) for r in res or []}
+    vol = {_ymd(r["Date"]): to_num(r.get("PutCallVolumeRatio%")) for r in res or []}
+    src_p, newest = "期交所", max(pts_p, default="")
+    if newest < day or not res:
+        # 只算最近一個交易日，已經有就不重抓（單日 1.4 MB）
         if use_finmind and day and day not in (ph.get("dates") or []):
             try:
                 got = pcr_from_finmind(tx, day)
@@ -2084,16 +2087,20 @@ def fetch_derivs(tx, report: SourceReport, out: Path, use_finmind: bool = True) 
                 got = None
                 log(f"FinMind 選擇權也失敗：{str(e)[:100]}")
             if got:
-                pts_p, vol = {day: got[0]}, {day: got[1]}
-                fallback_ok("taifex_pcr", f"改用 FinMind 選擇權日成交計算 {day}", 1)
-        elif ph.get("dates"):
+                pts_p[day], vol[day] = got
+                src_p = "FinMind（期交所）"
+                if res:
+                    report.items["taifex_pcr"]["note"] = f"期交所 OpenAPI 只到 {newest}，{day} 用 FinMind 選擇權日成交計算"
+                else:
+                    fallback_ok("taifex_pcr", f"改用 FinMind 選擇權日成交計算 {day}", 1)
+        elif not res and ph.get("dates"):
             fallback_ok("taifex_pcr", f"已有 {ph['dates'][-1]}，不重算", 0)
     if pts_p or ph.get("dates"):
         hist = _merge_hist(ph or None, pts_p, {"vol": vol})
         item = card("pcr", "P/C 未平倉比", hist, {
             "vol": hist["vol"][-1] if hist.get("vol") else None,
             "note": "臺指選擇權：賣權（Put）未平倉口數 ÷ 買權（Call）未平倉口數",
-        }, "%", src_p if pts_p else (ph.get("source") or "期交所"))
+        }, "%", src_p if not res or newest >= hist["dates"][-1] else "FinMind（期交所）")
         if item:
             items.append(item)
     prev_items = {i.get("key"): i for i in (_read_json(out / "macro.json") or {}).get("items", [])}

@@ -713,8 +713,11 @@ export function renderStock(host, s, state) {
   const money = us ? F.usd : F.twd;
   const hasFcf = qs.some((q) => F.isNum(q.fcf));
   const lastQ = qs[qs.length - 1];
+  const step = f?.epsSteps?.[f.epsSteps.length - 1];
+  const epsNote = step ? `${step.date} 股數變為約 ${F.num(step.ratio, 2)} 倍（配股 / 分割 / 減資），之前各季 EPS 已換算成目前股數` : null;
   const qPanel = panel('季度趨勢', lastQ ? `最新 ${lastQ.date}：EPS ${F.num(lastQ.eps)}，營收 ${money(lastQ.revenue)}，年增 ${F.pct(lastQ.revYoY, 1, true)}` : null,
     qChart,
+    epsNote ? h('p', { class: 'note' }, epsNote) : null,
     qs.length ? tableView(['季度', 'EPS', '營收', '營收年增', '毛利率', ...(hasFcf ? ['自由現金流'] : [])],
       qs.map((q) => [q.date, F.num(q.eps), money(q.revenue), F.pct(q.revYoY, 1, true), F.pct(q.gross, 1), ...(hasFcf ? [money(q.fcf)] : [])])) : null);
   if (qs.length) {
