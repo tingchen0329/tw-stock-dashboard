@@ -115,13 +115,15 @@ export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables =
         const rel = Math.abs(screen.eps) > 0 ? diff / Math.abs(screen.eps) : Infinity;
         const minor = rel <= EPS_SHARE_TOL;
         add(minor ? 'info' : 'warn', 'eps', 'EPS', `${screen.epsPeriod} 累計：官方 ${f2(screen.eps)} 元 ≠ FinMind 加總 ${f2(sum)} 元（差 ${f2(rel * 100)}%）`
-          + (minor ? '：年度中股數變動時，各季 EPS 加總本來就不等於累計 EPS，以官方為準' : '：差異過大，以官方為準，FinMind 單季 EPS 可能有誤'));
+          + (minor ? '：年度中股數變動時，各季 EPS 加總本來就不等於累計 EPS，以官方為準' : '：差異過大，以官方為準。可能是大額配股或分割讓股數大增（之前各季 EPS 沒有回溯調整，近四季 EPS 與年增率會失真），或 FinMind 資料有誤'));
       } else add('ok', 'eps', 'EPS', `${screen.epsPeriod} 累計 EPS 與官方一致（${f2(screen.eps)} 元）`);
     }
   }
 
   /* ── 2a. 單日漲跌超過限制（台股） ── */
-  const exDates = new Set([...rowsOf(tables.divResult).map((r) => r.date), ...(actions || []).map((a) => a[0])]);
+  const exDates = [...rowsOf(tables.divResult).map((r) => r.date), ...(actions || []).map((a) => a[0])];
+  // 除權息日碰上颱風休市會順延到下一個交易日，但資料仍記原訂日期 → 看「上一個交易日之後、到當天為止」有沒有事件
+  const exOn = (i) => exDates.some((d) => d > ps.dates[i - 1] && d <= ps.dates[i]);
   const limit = us ? 40 : TW_LIMIT_PCT;
   // 上市（櫃）前的興櫃期間、上市後前 5 個交易日沒有漲跌幅限制（上市日期：證交所 / 櫃買公司基本資料）
   const listed = !us && /^\d{4}-\d{2}-\d{2}$/.test(screen?.listed || '') ? screen.listed : null;
@@ -132,7 +134,7 @@ export function checkStock({ info, mkt = null, asOf = {}, quote = null, tables =
   for (let i = 1; i < n; i++) {
     const p = ps.close[i - 1];
     const chg = p ? (ps.close[i] / p - 1) * 100 : 0;
-    if (Math.abs(chg) > limit && !exDates.has(ps.dates[i])) (free(i) ? freeJumps : jumps).push(`${ps.dates[i]}（${chg > 0 ? '+' : ''}${f2(chg)}%）`);
+    if (Math.abs(chg) > limit && !exOn(i)) (free(i) ? freeJumps : jumps).push(`${ps.dates[i]}（${chg > 0 ? '+' : ''}${f2(chg)}%）`);
   }
   if (freeJumps.length) {
     add('info', 'jumpListing', '上市前後漲跌', `${freeJumps.length} 天單日漲跌超過 ${limit}%，都在 ${listed} 上市前的興櫃期間或上市後前 5 個交易日（沒有漲跌幅限制）：${freeJumps.slice(-3).join('、')}`);

@@ -28,7 +28,7 @@ KRONOS_DIR=/path/to/Kronos python -m unittest tests.py.test_kronos_eval   # Kron
 - 美股選股：`scripts/us_screen.py`（S&P 500 清單 + SEC frames API + Yahoo）→ `us/screen.json`，只在 full 或檔案不存在時重建；條件在 `screen.js` 的 `US_PRESETS`。美股開休市在 `market.js` 的 `usMarketStatus()`（NYSE_HOLIDAYS 每年要補）。
 - 相對大盤與風險：`macro.json` 的 `bench`（Yahoo ^TWII / ^GSPC 2 年日線）→ `analytics.riskStats()`（Beta、波動度、最大回撤、相對報酬）。美股現金流量表是年初至今累計，`us_data.quarterly_from_ytd()` 拆成單季算自由現金流。
 - 總經：`macro.json`（精簡，每次載入）+ `macro_hist.json`（約一年日線，點總經卡片才讀，`write_macro()` 寫）。Yahoo 漲跌用交易所當地日期判斷昨收（美股收盤在台北隔天凌晨）。
-- 全市場行情：`fetch_data.fetch_market()`，6 個來源各自失敗、各自沿用上一份（`asOf` 分開記：`twse`、`twsePe`、`inst`、`tpex`、`tpexPe`、`tpexInst`）。上市股價 / 本益比先抓證交所網站（`STOCK_DAY_ALL` 回傳 CSV、`BWIBBU_d`），OpenAPI 晚一個交易日、只當備援。
+- 全市場行情：`fetch_data.fetch_market()`，6 個來源各自失敗、各自沿用上一份（只拿到比上一份舊的備援時也沿用；`asOf` 分開記：`twse`、`twsePe`、`inst`、`tpex`、`tpexPe`、`tpexInst`）。上市股價 / 本益比先抓證交所網站（`STOCK_DAY_ALL` 回傳 CSV、`BWIBBU_d`），OpenAPI 晚一個交易日、只當備援。
 - 休市日：`fetch_holidays()` 今年、明年分開查（證交所年底前就把預設年度換成明年）。
 - 慢速資料集（`datasets.json` 的 `wave: 3`：股利、除權息、現金流量表）：網頁不即時查；`refresh_slow()` 每次執行只更新 `SLOW_BUDGET` 檔（最久沒更新優先、7 天內不重抓），避免超過 FinMind 每小時 600 次。
 - 美股內部人：`us_data.fetch_insider()`（SEC submissions + Form 4 XML，依 accession 快取，只在 full 抓）→ us/stock 檔的 `insider`。
@@ -46,7 +46,7 @@ KRONOS_DIR=/path/to/Kronos python -m unittest tests.py.test_kronos_eval   # Kron
 - 借券賣出餘額：`fetch_data.update_sbl()`（證交所 `TWT93U` 走 twse_www 節流、櫃買 `www/zh-tw/margin/sbl?date=YYYY/MM/DD`；欄位 [8–13] 是借券賣出，[12] 當日餘額，股 → 張）→ `sbl.json`（`dates` + `bal` 序列 + `last` 最新一列，`sbl_pack()` / `sbl_rows_of()`；`days` 記錄查過的日子）、`sbl_all.json`（`add_sbl_cols()` 併入 screen.json）；`analytics.sblStats()`。
 - 選股回測：`assets/js/backtest.js`（`buildPanel()` 只用當時已公布的資料：月營收次月 10 日、季報 5/15 8/14 11/14 3/31；`runBacktest()` 網頁即時重算，`maxN` + `rank` 限制持有檔數；`randomBaseline()` 同檔數隨機選股 500 次，固定種子 `rng()`；`splitHalves()` 前後兩段、`deflatedSharpe()` 依 screen.js 記在 localStorage 的試過組數校正）。條件預設值在 `assets/js/presets.js`。
 - Kronos 驗證（第一階段，只有成績單）：`.github/workflows/kronos-eval.yml`（手動）→ `scripts/export_kline.mjs`（與網頁相同的還原 K 線）→ `scripts/kronos_eval.py`（restore / plan / predict / merge / attach / demo；只有 predict 需要 torch，其他只用標準函式庫）→ 快取 `kronos-eval-<run_id>` → deploy.yml 的 attach 放進 `kronos_eval.json` 並登記 `meta.bytes`、`meta.kronos`；網頁 `#kronos`（`assets/js/kronos.js`）。Kronos commit 與權重版本固定在 `KRONOS_COMMIT` / `MODELS`（改了要同步 workflow 的 ref）；合成 / 隨機權重結果只能 `--allow-test`。**網站不顯示 Kronos 預測**（第二階段才做，要先看成績單）。
-- 教學影片：`assets/media/tutorial.mp4`（隨網站部署，README 封面圖連到網站播放）、字幕與封面在 `docs/media/`。畫面改版後影片會過時，要重做時用示範資料錄製。檔案要小於 10 MB（GitHub README 上傳影片的上限，two-pass 壓到約 9.6 MB）。
+- 教學影片：`assets/media/tutorial.mp4`（隨網站部署，README 的時間表連到它；README 上方的播放器是上傳到 GitHub 的同一支影片）、字幕在 `docs/media/`。畫面改版後影片會過時，要重做時用示範資料錄製。檔案要小於 10 MB（GitHub README 上傳影片的上限，two-pass 壓到約 9.6 MB）。
 - `config/watchlist.csv`：追蹤清單（Yahoo 自選股 CSV，順序即顯示順序）。約 70 檔是 FinMind 免費額度上限（`test_repo_watchlist_is_valid` 會檢查）。
 - 測試用清單是 `tests/fixtures/watchlist.json`（對應 fixtures 的合成資料），不是正式清單。
 
